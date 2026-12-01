@@ -4,6 +4,8 @@ using System.Net;
 using System.Net.Sockets;
 using HttpServer.Core.Domain;
 using HttpServer.Core.Http;
+using HttpServer.Core.Repositories;
+using HttpServer.Core.Server.States;
 
 namespace HttpServer.Core.Server;
 
@@ -12,9 +14,13 @@ namespace HttpServer.Core.Server;
 /// і записує запит у журнал. Обробка з'єднань – у двох режимах (налаштування Mode):
 /// ThreadPerConnection – окремий потік на кожне з'єднання, AsyncEvent – асинхронні задачі пулу потоків.
 /// Кількість одночасних з'єднань обмежена MaxConnections, зайвим відповідається 503.
+/// Контекст шаблону State: операції керування і обробка запиту делегуються поточному стану (IServerState).
 /// </summary>
 public sealed class HttpServerHost(ServerServices services, RequestRouter router)
 {
+    private IServerState _state = StoppedState.Instance;
+    private readonly object _stateLock = new();
+    private readonly List<(DateTime At, string From, string To)> _history = [];
     private TcpListener? _listener;
     private CancellationTokenSource? _cts;
     private Task? _acceptLoop;
@@ -22,17 +28,49 @@ public sealed class HttpServerHost(ServerServices services, RequestRouter router
     private int _active;
 
     public ServerSettings Settings { get; private set; } = services.Settings;
-    public bool IsRunning => _listener is not null;
+    public RequestRouter Router { get; } = router;
+    public IServerState State => _state;
+    public bool IsRunning => _state.IsListening;
+    public IReadOnlyList<(DateTime At, string From, string To)> StateHistory { get { lock (_stateLock) return _history.ToList(); } }
     public int Port => (_listener?.LocalEndpoint as IPEndPoint)?.Port ?? Settings.Port;
     public DateTime? StartedAt { get; private set; }
     public int ActiveConnections => Volatile.Read(ref _active);
 
     /// <summary>Подія після обробки кожного запиту (для виводу в консоль, статистики тощо).</summary>
     public event Action<RequestLogEntry>? RequestCompleted;
+    /// <summary>Подія зміни стану: (попередній, новий).</summary>
+    public event Action<IServerState, IServerState>? StateChanged;
 
-    public void Start()
+    // ---------------------------------------------------------------- операції керування → поточний стан
+    public void Start() => _state.Start(this);
+    public Task StopAsync() => _state.StopAsync(this);
+    public void Pause() => _state.Pause(this);
+    public void Resume() => _state.Resume(this);
+
+    /// <summary>Перезапуск з налаштуваннями, збереженими в БД (зупинка + запуск).</summary>
+    public async Task RestartAsync()
     {
-        if (IsRunning) throw new InvalidOperationException("Сервер уже запущено");
+        await StopAsync();
+        services.Settings = services.SettingsRepository.LoadServerSettings();
+        Start();
+    }
+
+    /// <summary>Викликається станами: зміна поточного стану.</summary>
+    internal void TransitionTo(IServerState next)
+    {
+        IServerState prev;
+        lock (_stateLock)
+        {
+            prev = _state;
+            _state = next;
+            _history.Add((DateTime.UtcNow, prev.Name, next.Name));
+        }
+        StateChanged?.Invoke(prev, next);
+    }
+
+    /// <summary>Відкриття порту і запуск циклу приймання з'єднань (виконує StoppedState.Start).</summary>
+    internal void OpenListener()
+    {
         Settings = services.Settings;
         _listener = new TcpListener(IPAddress.Parse(Settings.BindAddress), Settings.Port);
         _listener.Start();
@@ -42,9 +80,9 @@ public sealed class HttpServerHost(ServerServices services, RequestRouter router
         _acceptLoop = Task.Run(() => AcceptLoopAsync(_cts.Token));
     }
 
-    public async Task StopAsync()
+    /// <summary>Закриття порту з очікуванням активних з'єднань (виконують стани при зупинці).</summary>
+    internal async Task CloseListenerAsync()
     {
-        if (!IsRunning) return;
         _cts!.Cancel();
         _listener!.Stop();
         try { await _acceptLoop!; } catch (OperationCanceledException) { }
@@ -124,7 +162,7 @@ public sealed class HttpServerHost(ServerServices services, RequestRouter router
             {
                 request = await HttpRequestParser.ReadAsync(stream, remote, timeout.Token);
                 if (request is null) return;          // клієнт закрив з'єднання без запиту
-                result = router.Route(request);
+                result = _state.Handle(this, request);
             }
             catch (HttpParseException e) { result = new(HttpResponse.Error(e.StatusCode, e.Message), "error", null); }
             catch (OperationCanceledException) { result = new(HttpResponse.Error(408), "error", null); }

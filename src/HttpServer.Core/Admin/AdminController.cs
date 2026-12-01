@@ -3,6 +3,7 @@ using HttpServer.Core.Domain;
 using HttpServer.Core.Http;
 using HttpServer.Core.Repositories;
 using HttpServer.Core.Server;
+using HttpServer.Core.Server.States;
 using static HttpServer.Core.Admin.Html;
 
 namespace HttpServer.Core.Admin;
@@ -30,6 +31,9 @@ public sealed class AdminController(ServerServices services)
         ("GET", "/admin/stats") => Stats(r),
         ("GET", "/admin/settings") => Settings(r),
         ("POST", "/admin/settings") => SaveSettings(r),
+        ("POST", "/admin/server/pause") => Control(() => Host!.Pause(), "Сервер призупинено: сайти відповідають 503"),
+        ("POST", "/admin/server/resume") => Control(() => Host!.Resume(), "Роботу сайтів відновлено"),
+        ("POST", "/admin/server/restart") => Restart(),
         _ => HttpResponse.Error(404, $"Сторінки адмін-панелі {r.Path} немає."),
     };
 
@@ -46,12 +50,20 @@ public sealed class AdminController(ServerServices services)
     {
         var s = Host?.Settings ?? services.Settings;
         var state = Host is { IsRunning: true }
-            ? $"працює з {Local(Host.StartedAt!.Value)}, порт {Host.Port}, режим {s.Mode}, активних з'єднань: {Host.ActiveConnections}"
+            ? $"{Host.State.Name} (з {Local(Host.StartedAt!.Value)}), порт {Host.Port}, режим {s.Mode}, активних з'єднань: {Host.ActiveConnections}"
             : "зупинено";
+        var buttons = Host?.State switch
+        {
+            RunningState => PostButton("/admin/server/pause", "Призупинити (обслуговування)", "grey"),
+            PausedState => PostButton("/admin/server/resume", "Відновити роботу", ""),
+            _ => "",
+        } + " " + PostButton("/admin/server/restart", "Перезапустити з налаштуваннями з БД", "danger");
+        var history = Host is null ? "" : Table(["Час", "Зі стану", "У стан"],
+            Host.StateHistory.TakeLast(8).Reverse().Select(h => new[] { Local(h.At), E(h.From), E(h.To) }));
         var day = services.Log.GetStatistics(DateTime.UtcNow.AddDays(-1));
         var recent = services.Log.Query(new RequestLogFilter { Limit = 10 });
         var body = $"""
-            <div class="card"><b>Стан сервера:</b> {E(state)}</div>
+            <div class="card"><b>Стан сервера:</b> {E(state)}<div class="row">{buttons}</div></div>
             <h2>За останню добу</h2>
             <div class="kpi">запитів<b>{day.TotalRequests}</b></div>
             <div class="kpi">помилок 4xx/5xx<b>{day.ErrorRate:P1}</b></div>
@@ -59,8 +71,35 @@ public sealed class AdminController(ServerServices services)
             <div class="kpi">передано<b>{day.TotalBytes / 1024.0:0.0} КБ</b></div>
             <div class="kpi">сайтів<b>{services.Sites.GetAll().Count}</b></div>
             <h2>Останні запити</h2>{LogTable(recent)}
+            <h2>Зміни стану сервера</h2>{history}
             """;
         return View(r, "Огляд", "/admin", body);
+    }
+
+    // ================================================================ керування станом (ЛР4, шаблон State)
+    private HttpResponse Control(Action action, string message)
+    {
+        try
+        {
+            action();
+            return Done("/admin", message);
+        }
+        catch (InvalidOperationException e) { return Done("/admin", e.Message, true); }
+    }
+
+    /// <summary>
+    /// Перезапуск виконується у фоні після надсилання відповіді (інакше сервер закрив би з'єднання,
+    /// через яке прийшла команда). Браузер переходить на адресу з новим портом.
+    /// </summary>
+    private HttpResponse Restart()
+    {
+        var host = Host!;
+        var port = services.SettingsRepository.LoadServerSettings().Port;
+        _ = Task.Run(async () => { await Task.Delay(300); await host.RestartAsync(); });
+        var r = HttpResponse.Html(Page("Перезапуск", $"<p>Сервер перезапускається на порту {port}…</p>" +
+            $"<script>setTimeout(()=>location.href='http://'+location.hostname+':{port}/admin?msg=" +
+            $"{Uri.EscapeDataString("Сервер перезапущено")}',1500)</script>", "/admin"));
+        return r;
     }
 
     // ================================================================ сайти
