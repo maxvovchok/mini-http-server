@@ -22,6 +22,8 @@ public sealed class AdminController(ServerServices services) : Colleague
     /// <summary>Статистика і журнал подій від посередника (лише для показу).</summary>
     public LiveStatistics? Live { get; set; }
     public EventJournal? Events { get; set; }
+    /// <summary>Вузол однорангової мережі (ЛР9).</summary>
+    public P2P.PeerNodeService? P2P { get; set; }
 
     /// <summary>Хост сервера – для показу стану (задається після створення хоста).</summary>
     public HttpServerHost? Host { get; set; }
@@ -49,6 +51,9 @@ public sealed class AdminController(ServerServices services) : Colleague
         ("POST", "/admin/server/pause") => Control(() => Host!.Pause(), "Сервер призупинено: сайти відповідають 503"),
         ("POST", "/admin/server/resume") => Control(() => Host!.Resume(), "Роботу сайтів відновлено"),
         ("POST", "/admin/server/restart") => Restart(),
+        ("GET", "/admin/peers") => Peers(r),
+        ("POST", "/admin/peers/add") => AddPeer(r),
+        ("POST", "/admin/peers/delete") => DeletePeer(r),
         _ => R.Error(404, $"Сторінки адмін-панелі {r.Path} немає."),
     };
 
@@ -329,6 +334,64 @@ public sealed class AdminController(ServerServices services) : Colleague
         return View(r, "Статистика запитів", "/admin/stats", body);
     }
 
+    // ================================================================ вузли P2P (ЛР9)
+    private HttpResponse Peers(HttpRequest r)
+    {
+        var s = services.Settings;
+        var self = P2P is { IsRunning: true }
+            ? $"<b>{E(P2P.Self.Name)}</b> – вузол працює, порт P2P {P2P.Self.PeerPort}, HTTP {P2P.Self.HttpPort}"
+            : "P2P вимкнено (задайте «Порт P2P» у налаштуваннях або параметр --peer-port і перезапустіть сервер)";
+        var peers = services.Peers.GetAll().Select(p => new[]
+        {
+            p.Id.ToString(), E(p.NodeName ?? "?"), $"<code>{E(p.Address)}:{p.Port}</code>",
+            p.IsActive ? "<b class=\"s2\">на зв'язку</b>" : "<b class=\"s5\">недоступний</b>",
+            p.LastSeen is { } t ? Local(t) : "ще не відповідав",
+            PostButton("/admin/peers/delete", "видалити", "danger", ("id", p.Id)),
+        });
+        var cluster = "";
+        if (r.Query.ContainsKey("query") && P2P is { IsRunning: true })
+        {
+            var results = P2P.QueryStatsAsync().GetAwaiter().GetResult();
+            var ok = results.Where(x => x.Stats is not null).Select(x => x.Stats!).ToList();
+            cluster = "<h2>Статистика мережі</h2>" + Table(["Вузол", "Адреса", "Стан", "Працює, с", "Запитів", "Помилок", "За хвилину", "Сайтів", "Знає вузлів"],
+                results.Select(x => x.Stats is { } st
+                    ? new[] { E(x.Node), E(x.Address), E(st.State), st.UptimeSeconds.ToString("0"), st.Requests.ToString(),
+                              st.Errors.ToString(), st.LastMinute.ToString(), st.Sites.ToString(), st.Peers.ToString() }
+                    : new[] { E(x.Node), E(x.Address), "<b class=\"s5\">не відповідає</b>", "", "", "", "", "", "" })
+                .Append(["<b>Разом</b>", $"{ok.Count} з {results.Count} вузлів", "", "", $"<b>{ok.Sum(x => x.Requests)}</b>",
+                         $"<b>{ok.Sum(x => x.Errors)}</b>", $"<b>{ok.Sum(x => x.LastMinute)}</b>", "", ""]));
+        }
+        var body = $"""
+            <div class="card">{self}</div>
+            <h2>Відомі вузли</h2>{Table(["#", "Вузол", "Адреса P2P", "Стан", "Останній зв'язок", ""], peers)}
+            <form class="card" method="post" action="/admin/peers/add">
+              <b>Підключити вузол</b>
+              {Input("address", "Адреса", "127.0.0.1", extra: "required")}
+              {Input("port", "Порт P2P", "", "number", "min=\"1\" max=\"65535\" required")}
+              <button>Підключити</button>
+            </form>
+            <p><a class="btn" href="/admin/peers?query=1">Опитати всі вузли</a></p>
+            {cluster}
+            """;
+        return View(r, "Вузли однорангової мережі", "/admin/peers", body);
+    }
+
+    private HttpResponse AddPeer(HttpRequest r)
+    {
+        var address = r.Param("address")?.Trim() ?? "";
+        if (address.Length == 0 || !int.TryParse(r.Param("port"), out var port) || port is < 1 or > 65535)
+            return Done("/admin/peers", "Вкажіть адресу і порт вузла", true);
+        if (P2P is not { IsRunning: true }) return Done("/admin/peers", "P2P на цьому сервері вимкнено", true);
+        var reply = P2P.SendAsync(address, port, new P2P.PeerMessage { Type = "HELLO", From = P2P.Self }).GetAwaiter().GetResult();
+        if (reply?.Type != "WELCOME") return Done("/admin/peers", $"Вузол {address}:{port} не відповідає", true);
+        P2P.Respond(new P2P.PeerMessage { Type = "HELLO", From = reply.From, Peers = reply.Peers });   // запам'ятати його і його сусідів
+        return Done("/admin/peers", $"Підключено вузол {reply.From?.Name}; він знає вузлів: {reply.Peers?.Count ?? 0}");
+    }
+
+    private HttpResponse DeletePeer(HttpRequest r) =>
+        int.TryParse(r.Param("id"), out var id) && services.Peers.Delete(id)
+            ? Done("/admin/peers", "Вузол видалено зі списку") : Done("/admin/peers", "Вузол не знайдено", true);
+
     // ================================================================ налаштування
     private HttpResponse Settings(HttpRequest r)
     {
@@ -345,6 +408,9 @@ public sealed class AdminController(ServerServices services) : Colleague
               {Input("request_timeout_ms", "Тайм-аут запиту, мс", s.RequestTimeoutMs, "number", "min=\"100\"")}
               {Input("server_name", "Заголовок Server", s.ServerName)}
               {Checkbox("log_requests", "Вести журнал запитів", s.LogRequests)}
+              {Input("node_name", "Ім'я вузла P2P", s.NodeName)}
+              {Input("peer_port", "Порт P2P (0 – вимкнено)", s.PeerPort, "number", "min=\"0\" max=\"65535\"")}
+              {Input("peer_seeds", "Початкові вузли (адреса:порт, …)", s.PeerSeeds)}
               <button>Зберегти</button>
             </form>
             <p>Зміни зберігаються в БД і застосовуються після перезапуску сервера.</p>
@@ -369,6 +435,9 @@ public sealed class AdminController(ServerServices services) : Colleague
             Mode = Enum.TryParse<ProcessingMode>(r.Param("mode"), out var m) ? m : ProcessingMode.AsyncEvent,
             ServerName = string.IsNullOrWhiteSpace(r.Param("server_name")) ? "MiniHttpServer/1.0" : r.Param("server_name")!.Trim(),
             LogRequests = r.Param("log_requests") == "1",
+            NodeName = string.IsNullOrWhiteSpace(r.Param("node_name")) ? services.Settings.NodeName : r.Param("node_name")!.Trim(),
+            PeerPort = string.IsNullOrWhiteSpace(r.Param("peer_port")) ? 0 : Int("peer_port", 0, 65535),
+            PeerSeeds = r.Param("peer_seeds")?.Trim() ?? "",
         };
         if (errors.Count > 0) return Done("/admin/settings", "Помилки: " + string.Join("; ", errors), true);
         services.SettingsRepository.SaveServerSettings(s);

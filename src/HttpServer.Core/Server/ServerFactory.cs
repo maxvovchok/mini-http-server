@@ -5,7 +5,7 @@ namespace HttpServer.Core.Server;
 
 /// <summary>Зібраний сервер: хост, адмін-панель, маршрутизатор і посередник з колегами.</summary>
 public sealed record ServerInstance(ServerServices Services, HttpServerHost Host, AdminController Admin,
-                                    RequestRouter Router, ServerMediator Mediator);
+                                    RequestRouter Router, ServerMediator Mediator, P2P.PeerNodeService Peers);
 
 /// <summary>Складання об'єктів сервера в одному місці (використовують застосунок і тести).</summary>
 public static class ServerFactory
@@ -24,6 +24,20 @@ public static class ServerFactory
         mediator.Attach(admin);
         admin.Live = mediator.Statistics;
         admin.Events = mediator.Journal;
-        return new ServerInstance(services, host, admin, router, mediator);
+
+        // ЛР9: вузол P2P – колега посередника; працює, якщо задано peer_port
+        var peers = new P2P.PeerNodeService(services, () =>
+        {
+            var live = mediator.Statistics.Snapshot();
+            return new P2P.NodeStats(host.State.Name,
+                host.StartedAt is { } t ? Math.Round((DateTime.UtcNow - t).TotalSeconds) : 0,
+                live.Total, live.Errors, live.Bytes, live.LastMinute,
+                services.Sites.GetAll().Count, services.Peers.GetAll().Count(p => p.IsActive));
+        });
+        mediator.Attach(peers);
+        mediator.Peers = peers;
+        admin.P2P = peers;
+        router.Register(new Handlers.PeerFileHandlerCreator(peers));
+        return new ServerInstance(services, host, admin, router, mediator, peers);
     }
 }

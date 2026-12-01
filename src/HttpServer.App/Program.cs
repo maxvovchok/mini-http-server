@@ -3,6 +3,7 @@ using HttpServer.Core.Domain;
 
 // MiniHttpServer – HTTP-сервер з адмін-панеллю (лабораторний цикл ТРПЗ, тема №2).
 //   dotnet run --project src/HttpServer.App -- serve [--db server.db] [--port 8080] [--mode AsyncEvent|ThreadPerConnection]
+//        [--node ім'я --peer-port 9091 --peers 127.0.0.1:9092,...] [--www каталог_головного_сайту]   – вузол P2P (ЛР9)
 //   dotnet run --project src/HttpServer.App -- demo-db [файл.db]       – демонстрація репозиторіїв (ЛР2)
 //   dotnet run --project src/HttpServer.App -- chtml-tree [файл.chtml] – дерево вузлів сторінки (ЛР8)
 // Запускати з кореня репозиторію: відносні шляхи сайтів (www/...) рахуються від поточного каталогу.
@@ -38,9 +39,20 @@ static async Task Serve(Options o)
     var app = ServerApp.Create(o.Get("db") ?? "server.db");
     if (o.Get("port") is { } p) app.Services.Settings.Port = int.Parse(p);
     if (o.Get("mode") is { } m) app.Services.Settings.Mode = Enum.Parse<ProcessingMode>(m);
+    if (o.Get("node") is { } n) app.Services.Settings.NodeName = n;                  // ЛР9: вузол P2P
+    if (o.Get("peer-port") is { } pp) app.Services.Settings.PeerPort = int.Parse(pp);
+    if (o.Get("peers") is { } seeds) app.Services.Settings.PeerSeeds = seeds;
+    if (o.Get("www") is { } www && app.Services.Sites.FindByHost("*") is { } main && main.RootPath != www)
+    {
+        main.RootPath = www;                                                          // інший каталог головного сайту
+        app.Services.Sites.Update(main);
+    }
     app.Host.Start();
     Console.WriteLine($"Сервер працює: http://{app.Host.Settings.BindAddress}:{app.Host.Port}/  (режим {app.Host.Settings.Mode})");
     Console.WriteLine($"Адмін-панель: http://127.0.0.1:{app.Host.Port}/admin   Зупинка: Ctrl+C");
+    if (app.Services.Settings.PeerPort > 0)
+        Console.WriteLine($"Вузол P2P «{app.Services.Settings.NodeName}» на порту {app.Services.Settings.PeerPort}" +
+                          (app.Services.Settings.PeerSeeds.Length > 0 ? $", початкові вузли: {app.Services.Settings.PeerSeeds}" : ""));
 
     var stop = new TaskCompletionSource();
     Console.CancelKeyPress += (_, e) => { e.Cancel = true; stop.TrySetResult(); };

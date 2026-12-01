@@ -11,7 +11,7 @@ public static class Html
     private static readonly (string Href, string Title)[] Menu =
     [
         ("/admin", "Огляд"), ("/admin/sites", "Сайти"), ("/admin/log", "Журнал запитів"),
-        ("/admin/stats", "Статистика"), ("/admin/settings", "Налаштування"),
+        ("/admin/stats", "Статистика"), ("/admin/peers", "Вузли P2P"), ("/admin/settings", "Налаштування"),
     ];
 
     public static string Page(string title, string body, string active, string? message = null, bool error = false)

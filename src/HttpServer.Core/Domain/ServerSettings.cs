@@ -17,6 +17,12 @@ public sealed class ServerSettings
     public int RequestTimeoutMs { get; set; } = 10_000;
     public bool LogRequests { get; set; } = true;
     public string ServerName { get; set; } = "MiniHttpServer/1.0";
+    /// <summary>Ім'я вузла в P2P-мережі серверів.</summary>
+    public string NodeName { get; set; } = "node-" + Environment.MachineName.ToLowerInvariant();
+    /// <summary>TCP-порт для взаємодії з іншими вузлами; 0 – P2P вимкнено.</summary>
+    public int PeerPort { get; set; }
+    /// <summary>Початкові вузли «адреса:порт» через кому (далі вузли знаходять одне одного самі).</summary>
+    public string PeerSeeds { get; set; } = "";
 
     public static ServerSettings FromPairs(IReadOnlyDictionary<string, string> p)
     {
@@ -28,6 +34,9 @@ public sealed class ServerSettings
         if (p.TryGetValue("request_timeout_ms", out v) && int.TryParse(v, out var t)) s.RequestTimeoutMs = t;
         if (p.TryGetValue("log_requests", out v) && bool.TryParse(v, out var log)) s.LogRequests = log;
         if (p.TryGetValue("server_name", out v) && v.Length > 0) s.ServerName = v;
+        if (p.TryGetValue("node_name", out v) && v.Length > 0) s.NodeName = v;
+        if (p.TryGetValue("peer_port", out v) && int.TryParse(v, out var pp)) s.PeerPort = pp;
+        if (p.TryGetValue("peer_seeds", out v)) s.PeerSeeds = v;
         return s;
     }
 
@@ -40,5 +49,8 @@ public sealed class ServerSettings
         new("request_timeout_ms", RequestTimeoutMs.ToString()),
         new("log_requests", LogRequests.ToString()),
         new("server_name", ServerName),
+        new("node_name", NodeName),
+        new("peer_port", PeerPort.ToString()),
+        new("peer_seeds", PeerSeeds),
     ];
 }
