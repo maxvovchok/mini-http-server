@@ -26,9 +26,7 @@ public sealed class StateTests : IAsyncLifetime
         File.WriteAllText(Path.Combine(root, "index.html"), "ok");
         _services.Sites.Add(new Site { Name = "S", HostName = "*", RootPath = root, DefaultDocument = "index.html" });
         _services.Settings.Port = ServerEndToEndTests.FreePort();
-        var admin = new AdminController(_services);
-        _host = new HttpServerHost(_services, new RequestRouter(_services, admin));
-        admin.Host = _host;
+        _host = ServerFactory.Create(_services).Host;
         _http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{_services.Settings.Port}") };
         return Task.CompletedTask;
     }

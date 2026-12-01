@@ -111,9 +111,7 @@ public sealed class ServerEndToEndTests : IAsyncLifetime
             _services.Sites.Add(site);
             _services.Redirects.Add(new RedirectRule { SiteId = site.Id, FromPath = "/old", ToUrl = "/a.css", StatusCode = 301 });
         }
-        var admin = new AdminController(_services);
-        _host = new HttpServerHost(_services, new RequestRouter(_services, admin));
-        admin.Host = _host;
+        _host = ServerFactory.Create(_services).Host;
         _host.Start();
         _http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
             { BaseAddress = new Uri($"http://127.0.0.1:{_host.Port}") };

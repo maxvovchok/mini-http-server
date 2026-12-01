@@ -27,9 +27,6 @@ static async Task Serve(Options o)
     var app = ServerApp.Create(o.Get("db") ?? "server.db");
     if (o.Get("port") is { } p) app.Services.Settings.Port = int.Parse(p);
     if (o.Get("mode") is { } m) app.Services.Settings.Mode = Enum.Parse<ProcessingMode>(m);
-    app.Host.RequestCompleted += e =>
-        Console.WriteLine($"{e.Timestamp.ToLocalTime():HH:mm:ss} {e.ClientAddress,-15} {e.Method,-5} {e.Path,-30} {e.StatusCode} " +
-                          $"{e.BytesSent,7} B {e.DurationMs,7:0.0} ms [{e.Handler}]");
     app.Host.Start();
     Console.WriteLine($"Сервер працює: http://{app.Host.Settings.BindAddress}:{app.Host.Port}/  (режим {app.Host.Settings.Mode})");
     Console.WriteLine($"Адмін-панель: http://127.0.0.1:{app.Host.Port}/admin   Зупинка: Ctrl+C");
@@ -39,6 +36,7 @@ static async Task Serve(Options o)
     AppDomain.CurrentDomain.ProcessExit += (_, _) => stop.TrySetResult();
     await stop.Task;
     await app.Host.StopAsync();
+    app.Mediator.Logger.Dispose();
     Console.WriteLine("Сервер зупинено.");
 }
 

@@ -4,6 +4,7 @@ using HttpServer.Core.Http;
 using HttpServer.Core.Http.Building;
 using HttpServer.Core.Repositories;
 using HttpServer.Core.Server;
+using HttpServer.Core.Server.Mediation;
 using HttpServer.Core.Server.States;
 using static HttpServer.Core.Admin.Html;
 
@@ -13,14 +14,26 @@ namespace HttpServer.Core.Admin;
 /// Адмін-панель сервера (/admin): веб-форми керування сайтами, правилами перенаправлення і налаштуваннями,
 /// перегляд журналу запитів із фільтром і статистики. Після POST – перенаправлення 303 (шаблон PRG),
 /// щоб оновлення сторінки не надсилало форму повторно.
+/// Колега шаблону Mediator: про збереження налаштувань і зміну сайтів повідомляє посередника,
+/// перед показом журналу просить посередника дописати буфер журналу в БД.
 /// </summary>
-public sealed class AdminController(ServerServices services)
+public sealed class AdminController(ServerServices services) : Colleague
 {
+    /// <summary>Статистика і журнал подій від посередника (лише для показу).</summary>
+    public LiveStatistics? Live { get; set; }
+    public EventJournal? Events { get; set; }
+
     /// <summary>Хост сервера – для показу стану (задається після створення хоста).</summary>
     public HttpServerHost? Host { get; set; }
     private static readonly ResponseDirector R = ResponseDirector.Default;
 
-    public HttpResponse Handle(HttpRequest r) => (r.Method, r.Path.TrimEnd('/')) switch
+    public HttpResponse Handle(HttpRequest r)
+    {
+        if (r.Method == "GET") Send(new FlushLogRequested());      // показувати актуальний журнал
+        return Route(r);
+    }
+
+    private HttpResponse Route(HttpRequest r) => (r.Method, r.Path.TrimEnd('/')) switch
     {
         ("GET", "/admin") => Dashboard(r),
         ("GET", "/admin/sites") => Sites(r),
@@ -60,12 +73,21 @@ public sealed class AdminController(ServerServices services)
             PausedState => PostButton("/admin/server/resume", "Відновити роботу", ""),
             _ => "",
         } + " " + PostButton("/admin/server/restart", "Перезапустити з налаштуваннями з БД", "danger");
-        var history = Host is null ? "" : Table(["Час", "Зі стану", "У стан"],
-            Host.StateHistory.TakeLast(8).Reverse().Select(h => new[] { Local(h.At), E(h.From), E(h.To) }));
+        var live = Live?.Snapshot();
+        var liveHtml = live is null ? "" : $"""
+            <h2>Від запуску (у пам'яті)</h2>
+            <div class="kpi">запитів<b>{live.Value.Total}</b></div>
+            <div class="kpi">за останню хвилину<b>{live.Value.LastMinute}</b></div>
+            <div class="kpi">помилок<b>{live.Value.Errors}</b></div>
+            <div class="kpi">відхилено (503)<b>{live.Value.Rejected}</b></div>
+            """;
+        var events = Events is null ? "" : Table(["Час", "Подія", "Опис"],
+            Events.Recent(10).Select(h => new[] { Local(h.At), E(h.Kind), E(h.Text) }));
         var day = services.Log.GetStatistics(DateTime.UtcNow.AddDays(-1));
         var recent = services.Log.Query(new RequestLogFilter { Limit = 10 });
         var body = $"""
             <div class="card"><b>Стан сервера:</b> {E(state)}<div class="row">{buttons}</div></div>
+            {liveHtml}
             <h2>За останню добу</h2>
             <div class="kpi">запитів<b>{day.TotalRequests}</b></div>
             <div class="kpi">помилок 4xx/5xx<b>{day.ErrorRate:P1}</b></div>
@@ -73,7 +95,7 @@ public sealed class AdminController(ServerServices services)
             <div class="kpi">передано<b>{day.TotalBytes / 1024.0:0.0} КБ</b></div>
             <div class="kpi">сайтів<b>{services.Sites.GetAll().Count}</b></div>
             <h2>Останні запити</h2>{LogTable(recent)}
-            <h2>Зміни стану сервера</h2>{history}
+            <h2>Події сервера</h2>{events}
             """;
         return View(r, "Огляд", "/admin", body);
     }
@@ -149,9 +171,11 @@ public sealed class AdminController(ServerServices services)
         site.RootPath = root;
         site.DefaultDocument = string.IsNullOrWhiteSpace(r.Param("default_document")) ? "index.chtml" : r.Param("default_document")!.Trim();
         site.IsEnabled = r.Param("is_enabled") == "1";
+        var action = site.Id == 0 ? "додано" : "змінено";
         try
         {
             if (site.Id == 0) services.Sites.Add(site); else services.Sites.Update(site);
+            Send(new SiteChanged(action, site));
         }
         catch (Exception e) when (e.Message.Contains("UNIQUE"))
         {
@@ -161,10 +185,13 @@ public sealed class AdminController(ServerServices services)
         return Done("/admin/sites", $"Сайт «{site.Name}» збережено{warn}");
     }
 
-    private HttpResponse DeleteSite(HttpRequest r) =>
-        int.TryParse(r.Param("id"), out var id) && services.Sites.Delete(id)
-            ? Done("/admin/sites", $"Сайт #{id} видалено разом з його правилами")
-            : Done("/admin/sites", "Сайт не знайдено", true);
+    private HttpResponse DeleteSite(HttpRequest r)
+    {
+        if (!int.TryParse(r.Param("id"), out var id) || services.Sites.GetById(id) is not { } site || !services.Sites.Delete(id))
+            return Done("/admin/sites", "Сайт не знайдено", true);
+        Send(new SiteChanged("видалено", site));
+        return Done("/admin/sites", $"Сайт #{id} видалено разом з його правилами");
+    }
 
     // ================================================================ перенаправлення
     private HttpResponse Redirects(HttpRequest r)
@@ -345,6 +372,7 @@ public sealed class AdminController(ServerServices services)
         };
         if (errors.Count > 0) return Done("/admin/settings", "Помилки: " + string.Join("; ", errors), true);
         services.SettingsRepository.SaveServerSettings(s);
+        Send(new SettingsSaved(s));
         return Done("/admin/settings", "Налаштування збережено; вони застосуються після перезапуску сервера");
     }
 }

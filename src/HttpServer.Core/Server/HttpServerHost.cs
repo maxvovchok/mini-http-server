@@ -6,6 +6,7 @@ using HttpServer.Core.Domain;
 using HttpServer.Core.Http;
 using HttpServer.Core.Http.Building;
 using HttpServer.Core.Repositories;
+using HttpServer.Core.Server.Mediation;
 using HttpServer.Core.Server.States;
 
 namespace HttpServer.Core.Server;
@@ -16,8 +17,10 @@ namespace HttpServer.Core.Server;
 /// ThreadPerConnection – окремий потік на кожне з'єднання, AsyncEvent – асинхронні задачі пулу потоків.
 /// Кількість одночасних з'єднань обмежена MaxConnections, зайвим відповідається 503.
 /// Контекст шаблону State: операції керування і обробка запиту делегуються поточному стану (IServerState).
+/// Колега шаблону Mediator: про оброблені запити, зміну стану і відхилені з'єднання повідомляє посередника,
+/// а журнал, статистику і консоль не знає.
 /// </summary>
-public sealed class HttpServerHost(ServerServices services, RequestRouter router)
+public sealed class HttpServerHost(ServerServices services, RequestRouter router) : Colleague
 {
     private IServerState _state = StoppedState.Instance;
     private readonly object _stateLock = new();
@@ -38,8 +41,6 @@ public sealed class HttpServerHost(ServerServices services, RequestRouter router
     public DateTime? StartedAt { get; private set; }
     public int ActiveConnections => Volatile.Read(ref _active);
 
-    /// <summary>Подія після обробки кожного запиту (для виводу в консоль, статистики тощо).</summary>
-    public event Action<RequestLogEntry>? RequestCompleted;
     /// <summary>Подія зміни стану: (попередній, новий).</summary>
     public event Action<IServerState, IServerState>? StateChanged;
 
@@ -68,6 +69,7 @@ public sealed class HttpServerHost(ServerServices services, RequestRouter router
             _history.Add((DateTime.UtcNow, prev.Name, next.Name));
         }
         StateChanged?.Invoke(prev, next);
+        Send(new Mediation.StateChanged(prev, next));
     }
 
     /// <summary>Відкриття порту і запуск циклу приймання з'єднань (виконує StoppedState.Start).</summary>
@@ -139,10 +141,11 @@ public sealed class HttpServerHost(ServerServices services, RequestRouter router
         _slots.Release();
     }
 
-    private static async Task RejectAsync(TcpClient client)
+    private async Task RejectAsync(TcpClient client)
     {
         using (client)
         {
+            Send(new ConnectionRejected((client.Client.RemoteEndPoint as IPEndPoint)?.Address.ToString() ?? "?"));
             var r = R.ServiceUnavailable("Перевищено кількість одночасних з'єднань.", 1);
             r.Headers["Connection"] = "close";
             try { await r.WriteToAsync(client.GetStream(), true); } catch (IOException) { }
@@ -187,12 +190,7 @@ public sealed class HttpServerHost(ServerServices services, RequestRouter router
                 DurationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 3), ClientAddress = remote,
                 UserAgent = request?.UserAgent, Handler = result.Handler,
             };
-            if (Settings.LogRequests)
-            {
-                try { services.Log.Add(entry); }
-                catch (Exception) { /* збій журналу не повинен зривати обслуговування */ }
-            }
-            RequestCompleted?.Invoke(entry);
+            Send(new RequestCompleted(entry));      // журнал, статистика, консоль – справа посередника
         }
     }
 }
