@@ -6,3 +6,7 @@ table { border-collapse: collapse; }
 th, td { border: 1px solid #ccd5df; padding: 6px 10px; text-align: left; }
 th { background: #e8eef5; }
 a { color: #2e6bb0; }
+header nav a { color: #cfe0f3; margin-left: 14px; }
+header nav { margin-left: auto; }
+.hello { font-size: 18px; }
+.bad { color: #b34040; } .ok { color: #2a7a2a; }

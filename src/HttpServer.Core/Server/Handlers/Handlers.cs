@@ -45,8 +45,15 @@ public sealed class ChtmlPageHandler(ChtmlRenderer renderer) : IRequestHandler
     public string Name => "chtml";
     public RouteResult Handle(RequestContext ctx)
     {
-        var html = renderer.Render(System.IO.File.ReadAllText(ctx.File!, Encoding.UTF8), ctx.Request, ctx.Site!);
-        return new(ResponseDirector.Default.Html(html, 200, ctx.Request), Name, ctx.Site!.Id);
+        try
+        {
+            var html = renderer.RenderFile(ctx.File!, ctx.Request, ctx.Site!);
+            return new(ResponseDirector.Default.Html(html, 200, ctx.Request), Name, ctx.Site!.Id);
+        }
+        catch (Chtml.ChtmlException e)
+        {
+            return new(ResponseDirector.Default.Error(500, $"Помилка в {Path.GetFileName(ctx.File)}: {e.Message}"), Name, ctx.Site!.Id);
+        }
     }
 }
 

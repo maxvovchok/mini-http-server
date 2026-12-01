@@ -7,8 +7,14 @@
   <link rel="icon" href="/img/logo.svg">
 </head>
 <body>
-  <header><img src="/img/logo.svg" alt="" width="40"> <h1>@Site.Name</h1></header>
+  @include("_header.chtml")
   <main>
+    @* Привітання залежить від параметра ?name= *@
+    @if (Query.name) {
+      <p class="hello">Вітаю, <b>@Query.name</b>!</p>
+    } else {
+      <p class="hello">Додайте до адреси <code>?name=Ім'я</code>, щоб сервер вас привітав.</p>
+    }
     <p>Ця сторінка сформована сервером <b>@Server.Name</b> з файлу <code>index.chtml</code>.</p>
     <table>
       <tr><th>Метод і шлях</th><td>@Request.Method @Request.Path</td></tr>
@@ -16,10 +22,14 @@
       <tr><th>Ваша адреса</th><td>@Request.RemoteAddress</td></tr>
       <tr><th>Браузер</th><td>@Request.UserAgent</td></tr>
       <tr><th>Час сервера</th><td>@Now</td></tr>
-      <tr><th>Параметр ?name=</th><td>@Query.name</td></tr>
     </table>
-    <p><a href="/about.html">Про сервер</a> · <a href="/old-page">Старе посилання (301)</a> ·
-       <a href="/missing">Неіснуюча сторінка (404)</a> · <a href="/admin">Адмін-панель</a></p>
+    <h2>Сайти цього сервера</h2>
+    <ul>
+    @foreach (var s in Sites) {
+      <li>@sIndex. <b>@s.Name</b> – хост <code>@s.HostName</code>@if (!s.IsEnabled) { <i>(вимкнено)</i> }</li>
+    }
+    </ul>
+    <p><a href="/old-page">Старе посилання (301)</a> · <a href="/missing">Неіснуюча сторінка (404)</a></p>
     <p><small>Електронна пошта: student@@kpi.ua</small></p>
   </main>
 </body>

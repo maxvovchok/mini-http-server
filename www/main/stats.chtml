@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head><meta charset="utf-8"><title>Статистика – @Site.Name</title>
+  <link rel="stylesheet" href="/style.css"><link rel="icon" href="/img/logo.svg"></head>
+<body>
+  @include("_header.chtml")
+  <main>
+    <h2>Статистика сервера за добу</h2>
+    @if (Stats.TotalRequests == 0) {
+      <p>Запитів ще не було.</p>
+    } else {
+      <p>Запитів: <b>@Stats.TotalRequests</b>, середній час: <b>@Stats.AverageDurationMs мс</b>,
+         помилок: <b class="@if (Stats.ErrorPercent > 20) {bad} else {ok}">@Stats.ErrorPercent %</b></p>
+      <table>
+        <tr><th>Код</th><th>Запитів</th></tr>
+        @foreach (var p in Stats.ByStatus) {
+          <tr><td>@if (p.Key >= 400) {<b class="bad">@p.Key</b>} else if (p.Key >= 300) {<b>@p.Key</b>} else {@p.Key}</td><td>@p.Value</td></tr>
+        }
+      </table>
+      <h2>Популярні сторінки</h2>
+      <ol>
+      @foreach (var t in Stats.TopPaths) {
+        <li><code>@t.Path</code> – @t.Count</li>
+      }
+      </ol>
+    }
+    <h2>Останні запити</h2>
+    <table>
+      <tr><th>#</th><th>Час</th><th>Запит</th><th>Код</th></tr>
+      @foreach (var r in Recent) {
+      <tr><td>@rIndex</td><td>@r.Timestamp</td><td>@r.Method @r.Path</td><td>@r.StatusCode</td></tr>
+      }
+    </table>
+  </main>
+</body>
+</html>

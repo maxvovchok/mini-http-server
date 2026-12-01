@@ -4,6 +4,7 @@ using HttpServer.Core.Domain;
 // MiniHttpServer – HTTP-сервер з адмін-панеллю (лабораторний цикл ТРПЗ, тема №2).
 //   dotnet run --project src/HttpServer.App -- serve [--db server.db] [--port 8080] [--mode AsyncEvent|ThreadPerConnection]
 //   dotnet run --project src/HttpServer.App -- demo-db [файл.db]       – демонстрація репозиторіїв (ЛР2)
+//   dotnet run --project src/HttpServer.App -- chtml-tree [файл.chtml] – дерево вузлів сторінки (ЛР8)
 // Запускати з кореня репозиторію: відносні шляхи сайтів (www/...) рахуються від поточного каталогу.
 var command = args.Length > 0 ? args[0] : "serve";
 var opts = Options.Parse(args.Skip(1).ToArray());
@@ -13,11 +14,21 @@ switch (command)
     case "demo-db":
         DemoDb.Run(opts.Positional.FirstOrDefault() ?? "demo.db");
         break;
+    case "chtml-tree":      // дерево вузлів chtml-сторінки (шаблон Composite)
+    {
+        var file = opts.Positional.FirstOrDefault() ?? "www/main/index.chtml";
+        var tree = HttpServer.Core.Chtml.ChtmlParser.Parse(File.ReadAllText(file), Path.GetFileName(file));
+        var sb = new System.Text.StringBuilder();
+        tree.Dump(sb, 0);
+        Console.Write(sb);
+        Console.WriteLine($"Вузлів у дереві: {tree.Count()}");
+        break;
+    }
     case "serve":
         await Serve(opts);
         break;
     default:
-        Console.WriteLine("Команди: serve | demo-db");
+        Console.WriteLine("Команди: serve | demo-db | chtml-tree");
         return 1;
 }
 return 0;

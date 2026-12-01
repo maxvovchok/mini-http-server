@@ -1,39 +1,68 @@
-using System.Net;
-using System.Text.RegularExpressions;
+using System.Collections.Concurrent;
+using System.Text;
+using HttpServer.Core.Chtml;
 using HttpServer.Core.Domain;
 using HttpServer.Core.Http;
 
 namespace HttpServer.Core.Server;
 
 /// <summary>
-/// Обробка chtml-сторінок (перша версія): підстановка значень виразів виду @Request.Path, @Query.name, @Now.
-/// Значення HTML-кодуються. @@ виводить символ @.
+/// Рушій chtml-сторінок: розбирає файл у дерево вузлів (шаблон Composite), кешує дерево до зміни файлу
+/// і рендерить його з даними запиту, сайту і сервера.
+/// Доступні змінні: Request, Query, Site, Server, Now, Stats (статистика за добу), Recent (останні запити), Sites.
 /// </summary>
-public sealed partial class ChtmlRenderer(ServerServices services)
+public sealed class ChtmlRenderer(ServerServices services)
 {
-    [GeneratedRegex(@"@@|@([A-Za-z]+)(?:\.([A-Za-z_][A-Za-z0-9_]*))?")]
-    private static partial Regex Token();
+    private readonly ConcurrentDictionary<string, (DateTime Modified, TemplateDocument Tree)> _cache = new();
+    public int CacheSize => _cache.Count;
 
-    public string Render(string template, HttpRequest request, Site site) =>
-        Token().Replace(template, m =>
-        {
-            if (m.Value == "@@") return "@";
-            var value = Resolve(m.Groups[1].Value, m.Groups[2].Success ? m.Groups[2].Value : null, request, site);
-            return value is null ? m.Value : WebUtility.HtmlEncode(value);
-        });
-
-    private string? Resolve(string obj, string? prop, HttpRequest r, Site site) => (obj, prop) switch
+    /// <summary>Дерево сторінки з кешу (повторний розбір – лише якщо файл змінився).</summary>
+    public TemplateDocument Compile(string file)
     {
-        ("Now", null) => DateTime.Now.ToString("dd.MM.yyyy HH:mm:ss"),
-        ("Request", "Method") => r.Method,
-        ("Request", "Path") => r.Path,
-        ("Request", "Host") => r.Host,
-        ("Request", "UserAgent") => r.UserAgent ?? "",
-        ("Request", "RemoteAddress") => r.RemoteAddress,
-        ("Query", { } name) => r.Query.TryGetValue(name, out var v) ? v : "",
-        ("Site", "Name") => site.Name,
-        ("Server", "Name") => services.Settings.ServerName,
-        ("Server", "Mode") => services.Settings.Mode.ToString(),
-        _ => null,
-    };
+        var modified = File.GetLastWriteTimeUtc(file);
+        if (_cache.TryGetValue(file, out var c) && c.Modified == modified) return c.Tree;
+        var tree = ChtmlParser.Parse(File.ReadAllText(file, Encoding.UTF8), Path.GetFileName(file));
+        _cache[file] = (modified, tree);
+        return tree;
+    }
+
+    public string RenderFile(string file, HttpRequest request, Site site) =>
+        Render(Compile(file), Path.GetDirectoryName(file)!, request, site);
+
+    /// <summary>Рендер тексту шаблону (без кешу); @include шукаються в кореневому каталозі сайту.</summary>
+    public string Render(string template, HttpRequest request, Site site) =>
+        Render(ChtmlParser.Parse(template), Path.GetFullPath(site.RootPath), request, site);
+
+    private string Render(TemplateDocument tree, string dir, HttpRequest request, Site site)
+    {
+        var globals = new Dictionary<string, object?>
+        {
+            ["Request"] = new { request.Method, request.Path, request.Host, UserAgent = request.UserAgent ?? "", request.RemoteAddress, request.QueryString },
+            ["Query"] = request.Query,
+            ["Site"] = site,
+            ["Server"] = new { Name = services.Settings.ServerName, Mode = services.Settings.Mode.ToString(), services.Settings.Port },
+            ["Now"] = DateTime.Now,
+            ["Stats"] = new Lazy<object?>(() =>
+            {
+                var st = services.Log.GetStatistics(DateTime.UtcNow.AddDays(-1));
+                return new
+                {
+                    st.TotalRequests, st.TotalBytes, st.AverageDurationMs, st.MaxDurationMs, st.ErrorRate,
+                    ErrorPercent = Math.Round(st.ErrorRate * 100, 1), st.ByStatus, st.ByMethod,
+                    TopPaths = st.TopPaths.Select(p => new { p.Path, p.Count }).ToList(),
+                };
+            }),
+            ["Recent"] = new Lazy<object?>(() => services.Log.Query(new RequestLogFilter { Limit = 10, ExcludeHandler = "admin" })),
+            ["Sites"] = new Lazy<object?>(() => services.Sites.GetAll()),
+        };
+        var ctx = new RenderContext(globals, (name, line) =>
+        {
+            var path = Path.Combine(dir, name);
+            if (!File.Exists(path)) throw new ChtmlException($"Файл для @include не знайдено: {name}", line);
+            return Compile(path);
+        });
+        var sb = new StringBuilder();
+        tree.Render(ctx, sb);
+        return sb.ToString();
+    }
 }
