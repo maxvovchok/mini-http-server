@@ -9,6 +9,8 @@ public sealed class RequestLogFilter
     public int? StatusCode { get; set; }
     public string? Method { get; set; }
     public string? PathContains { get; set; }
+    /// <summary>Не показувати записи цього обробника (напр. "admin" – запити до адмін-панелі).</summary>
+    public string? ExcludeHandler { get; set; }
     public int Limit { get; set; } = 100;
 }
 

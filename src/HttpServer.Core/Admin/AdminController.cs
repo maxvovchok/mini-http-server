@@ -1,0 +1,309 @@
+using System.Globalization;
+using HttpServer.Core.Domain;
+using HttpServer.Core.Http;
+using HttpServer.Core.Repositories;
+using HttpServer.Core.Server;
+using static HttpServer.Core.Admin.Html;
+
+namespace HttpServer.Core.Admin;
+
+/// <summary>
+/// Адмін-панель сервера (/admin): веб-форми керування сайтами, правилами перенаправлення і налаштуваннями,
+/// перегляд журналу запитів із фільтром і статистики. Після POST – перенаправлення 303 (шаблон PRG),
+/// щоб оновлення сторінки не надсилало форму повторно.
+/// </summary>
+public sealed class AdminController(ServerServices services)
+{
+    /// <summary>Хост сервера – для показу стану (задається після створення хоста).</summary>
+    public HttpServerHost? Host { get; set; }
+
+    public HttpResponse Handle(HttpRequest r) => (r.Method, r.Path.TrimEnd('/')) switch
+    {
+        ("GET", "/admin") => Dashboard(r),
+        ("GET", "/admin/sites") => Sites(r),
+        ("POST", "/admin/sites/save") => SaveSite(r),
+        ("POST", "/admin/sites/delete") => DeleteSite(r),
+        ("GET", "/admin/redirects") => Redirects(r),
+        ("POST", "/admin/redirects/save") => SaveRedirect(r),
+        ("POST", "/admin/redirects/delete") => DeleteRedirect(r),
+        ("GET", "/admin/log") => Log(r),
+        ("GET", "/admin/stats") => Stats(r),
+        ("GET", "/admin/settings") => Settings(r),
+        ("POST", "/admin/settings") => SaveSettings(r),
+        _ => HttpResponse.Error(404, $"Сторінки адмін-панелі {r.Path} немає."),
+    };
+
+    private static HttpResponse Done(string location, string message, bool error = false) =>
+        HttpResponse.Redirect($"{location}{(location.Contains('?') ? '&' : '?')}msg={Uri.EscapeDataString(message)}{(error ? "&err=1" : "")}", 303);
+
+    private static HttpResponse View(HttpRequest r, string title, string active, string body) =>
+        HttpResponse.Html(Page(title, body, active, r.Query.GetValueOrDefault("msg"), r.Query.ContainsKey("err")));
+
+    private static string Local(DateTime utc) => utc.ToLocalTime().ToString("dd.MM.yyyy HH:mm:ss");
+
+    // ================================================================ огляд
+    private HttpResponse Dashboard(HttpRequest r)
+    {
+        var s = Host?.Settings ?? services.Settings;
+        var state = Host is { IsRunning: true }
+            ? $"працює з {Local(Host.StartedAt!.Value)}, порт {Host.Port}, режим {s.Mode}, активних з'єднань: {Host.ActiveConnections}"
+            : "зупинено";
+        var day = services.Log.GetStatistics(DateTime.UtcNow.AddDays(-1));
+        var recent = services.Log.Query(new RequestLogFilter { Limit = 10 });
+        var body = $"""
+            <div class="card"><b>Стан сервера:</b> {E(state)}</div>
+            <h2>За останню добу</h2>
+            <div class="kpi">запитів<b>{day.TotalRequests}</b></div>
+            <div class="kpi">помилок 4xx/5xx<b>{day.ErrorRate:P1}</b></div>
+            <div class="kpi">середній час<b>{day.AverageDurationMs:0.00} мс</b></div>
+            <div class="kpi">передано<b>{day.TotalBytes / 1024.0:0.0} КБ</b></div>
+            <div class="kpi">сайтів<b>{services.Sites.GetAll().Count}</b></div>
+            <h2>Останні запити</h2>{LogTable(recent)}
+            """;
+        return View(r, "Огляд", "/admin", body);
+    }
+
+    // ================================================================ сайти
+    private HttpResponse Sites(HttpRequest r)
+    {
+        var sites = services.Sites.GetAll();
+        Site edit = int.TryParse(r.Query.GetValueOrDefault("edit"), out var id) && services.Sites.GetById(id) is { } found
+            ? found : new Site { HostName = "", RootPath = "www/", Name = "" };
+        var rows = sites.Select(s => new[]
+        {
+            s.Id.ToString(), E(s.Name), $"<code>{E(s.HostName)}</code>", $"<code>{E(s.RootPath)}</code>"
+                + (Directory.Exists(s.RootPath) ? "" : " <span class=\"s5\">(каталогу немає)</span>"),
+            E(s.DefaultDocument), s.IsEnabled ? "так" : "ні",
+            services.Redirects.GetBySite(s.Id).Count.ToString(),
+            $"<a href=\"/admin/sites?edit={s.Id}\">змінити</a> · <a href=\"/admin/redirects?site={s.Id}\">перенаправлення</a> " +
+            PostButton("/admin/sites/delete", "видалити", "danger", ("id", s.Id)),
+        });
+        var form = $"""
+            <form class="card" method="post" action="/admin/sites/save">
+              <b>{(edit.Id == 0 ? "Новий сайт" : $"Редагування сайту #{edit.Id}")}</b>
+              <input type="hidden" name="id" value="{edit.Id}">
+              {Input("name", "Назва", edit.Name, extra: "required")}
+              {Input("host_name", "Ім'я хоста (* – будь-який)", edit.HostName, extra: "required")}
+              {Input("root_path", "Кореневий каталог", edit.RootPath, extra: "required")}
+              {Input("default_document", "Документ за замовчуванням", edit.DefaultDocument)}
+              {Checkbox("is_enabled", "Увімкнено", edit.IsEnabled)}
+              <button>Зберегти</button> {(edit.Id == 0 ? "" : "<a class=\"btn grey\" href=\"/admin/sites\">Скасувати</a>")}
+            </form>
+            """;
+        var body = Table(["#", "Назва", "Хост", "Кореневий каталог", "Документ", "Увімк.", "Правил", "Дії"], rows) + form;
+        return View(r, "Сайти (віртуальні хости)", "/admin/sites", body);
+    }
+
+    private HttpResponse SaveSite(HttpRequest r)
+    {
+        var name = r.Param("name")?.Trim() ?? "";
+        var host = r.Param("host_name")?.Trim() ?? "";
+        var root = r.Param("root_path")?.Trim() ?? "";
+        if (name.Length == 0 || host.Length == 0 || root.Length == 0)
+            return Done("/admin/sites", "Назва, хост і кореневий каталог обов'язкові", true);
+        var site = int.TryParse(r.Param("id"), out var id) && id > 0 ? services.Sites.GetById(id) : new Site();
+        if (site is null) return Done("/admin/sites", $"Сайт #{id} не знайдено", true);
+        site.Name = name;
+        site.HostName = host;
+        site.RootPath = root;
+        site.DefaultDocument = string.IsNullOrWhiteSpace(r.Param("default_document")) ? "index.chtml" : r.Param("default_document")!.Trim();
+        site.IsEnabled = r.Param("is_enabled") == "1";
+        try
+        {
+            if (site.Id == 0) services.Sites.Add(site); else services.Sites.Update(site);
+        }
+        catch (Exception e) when (e.Message.Contains("UNIQUE"))
+        {
+            return Done("/admin/sites", $"Хост '{host}' уже використовується іншим сайтом", true);
+        }
+        var warn = Directory.Exists(root) ? "" : " (увага: каталог поки не існує)";
+        return Done("/admin/sites", $"Сайт «{site.Name}» збережено{warn}");
+    }
+
+    private HttpResponse DeleteSite(HttpRequest r) =>
+        int.TryParse(r.Param("id"), out var id) && services.Sites.Delete(id)
+            ? Done("/admin/sites", $"Сайт #{id} видалено разом з його правилами")
+            : Done("/admin/sites", "Сайт не знайдено", true);
+
+    // ================================================================ перенаправлення
+    private HttpResponse Redirects(HttpRequest r)
+    {
+        if (!int.TryParse(r.Query.GetValueOrDefault("site"), out var siteId) || services.Sites.GetById(siteId) is not { } site)
+            return Done("/admin/sites", "Оберіть сайт", true);
+        var rows = services.Redirects.GetBySite(siteId).Select(x => new[]
+        {
+            x.Id.ToString(), $"<code>{E(x.FromPath)}</code>", $"<code>{E(x.ToUrl)}</code>", x.StatusCode.ToString(),
+            PostButton("/admin/redirects/delete", "видалити", "danger", ("id", x.Id), ("site", siteId)),
+        });
+        var codes = new[] { 301, 302, 307, 308 }.Select(c => (c.ToString(), $"{c} {StatusCodes.Reason(c)}"));
+        var body = Table(["#", "Шлях", "Куди", "Код", ""], rows) + $"""
+            <form class="card" method="post" action="/admin/redirects/save">
+              <b>Нове правило</b><input type="hidden" name="site" value="{siteId}">
+              {Input("from_path", "Шлях запиту", "/", extra: "required")}
+              {Input("to_url", "Адреса призначення", "", extra: "required")}
+              {Select("status_code", "Код відповіді", codes, "301")}
+              <button>Додати</button> <a class="btn grey" href="/admin/sites">До сайтів</a>
+            </form>
+            """;
+        return View(r, $"Перенаправлення сайту «{site.Name}»", "/admin/sites", body);
+    }
+
+    private HttpResponse SaveRedirect(HttpRequest r)
+    {
+        var back = $"/admin/redirects?site={r.Param("site")}";
+        var from = r.Param("from_path")?.Trim() ?? "";
+        var to = r.Param("to_url")?.Trim() ?? "";
+        if (!int.TryParse(r.Param("site"), out var siteId) || !from.StartsWith('/') || to.Length == 0)
+            return Done(back, "Шлях має починатися з '/', адреса призначення обов'язкова", true);
+        var code = int.TryParse(r.Param("status_code"), out var c) && c is 301 or 302 or 307 or 308 ? c : 301;
+        try
+        {
+            services.Redirects.Add(new RedirectRule { SiteId = siteId, FromPath = from, ToUrl = to, StatusCode = code });
+        }
+        catch (Exception e) when (e.Message.Contains("UNIQUE"))
+        {
+            return Done(back, $"Правило для {from} уже існує", true);
+        }
+        return Done(back, $"Правило {from} → {to} додано");
+    }
+
+    private HttpResponse DeleteRedirect(HttpRequest r)
+    {
+        var back = $"/admin/redirects?site={r.Param("site")}";
+        return int.TryParse(r.Param("id"), out var id) && services.Redirects.Delete(id)
+            ? Done(back, "Правило видалено") : Done(back, "Правило не знайдено", true);
+    }
+
+    // ================================================================ журнал
+    private static DateTime? ParseLocal(string? s) =>
+        DateTime.TryParseExact(s, ["yyyy-MM-ddTHH:mm", "yyyy-MM-ddTHH:mm:ss"], CultureInfo.InvariantCulture,
+                               DateTimeStyles.AssumeLocal, out var t) ? t.ToUniversalTime() : null;
+
+    private static string ToInput(DateTime? utc) => utc?.ToLocalTime().ToString("yyyy-MM-ddTHH:mm") ?? "";
+
+    private static string Short(string s, int max) => s.Length <= max ? s : s[..(max - 1)] + "…";
+
+    private string LogTable(IEnumerable<RequestLogEntry> entries)
+    {
+        var sites = services.Sites.GetAll().ToDictionary(s => s.Id, s => s.Name);
+        return Table(["Час", "Сайт", "Метод", "Шлях", "Код", "Байт", "мс", "Клієнт", "Обробник"], entries.Select(e => new[]
+        {
+            Local(e.Timestamp), E(e.SiteId is { } id && sites.TryGetValue(id, out var n) ? n : "–"), E(e.Method),
+            E(Short(e.Path + (e.Query is null ? "" : "?" + UrlEncoding.Decode(e.Query)), 70)),
+            $"<b class=\"{StatusClass(e.StatusCode)}\">{e.StatusCode}</b>",
+            $"<span class=\"num\">{e.BytesSent}</span>", e.DurationMs.ToString("0.0"), E(e.ClientAddress), E(e.Handler),
+        }));
+    }
+
+    private HttpResponse Log(HttpRequest r)
+    {
+        var q = r.Query;
+        var filter = new RequestLogFilter
+        {
+            From = ParseLocal(q.GetValueOrDefault("from")), To = ParseLocal(q.GetValueOrDefault("to")),
+            SiteId = int.TryParse(q.GetValueOrDefault("site"), out var s) ? s : null,
+            StatusCode = int.TryParse(q.GetValueOrDefault("status"), out var c) ? c : null,
+            Method = q.GetValueOrDefault("method"), PathContains = q.GetValueOrDefault("path"),
+            Limit = int.TryParse(q.GetValueOrDefault("limit"), out var l) ? l : 50,
+            ExcludeHandler = q.GetValueOrDefault("hide_admin") == "1" ? "admin" : null,
+        };
+        var entries = services.Log.Query(filter);
+        var siteOptions = new[] { ("", "усі") }.Concat(services.Sites.GetAll().Select(x => (x.Id.ToString(), x.Name)));
+        var methods = new[] { "", "GET", "HEAD", "POST" }.Select(m => (m, m == "" ? "усі" : m));
+        var body = $"""
+            <form class="card" method="get" action="/admin/log">
+              {Input("from", "Від", ToInput(filter.From), "datetime-local")}
+              {Input("to", "До", ToInput(filter.To), "datetime-local")}
+              {Select("site", "Сайт", siteOptions, filter.SiteId?.ToString() ?? "")}
+              {Input("status", "Код відповіді", filter.StatusCode, "number", "min=\"100\" max=\"599\"")}
+              {Select("method", "Метод", methods, filter.Method ?? "")}
+              {Input("path", "Шлях містить", filter.PathContains)}
+              {Input("limit", "Не більше записів", filter.Limit, "number", "min=\"1\" max=\"10000\"")}
+              {Checkbox("hide_admin", "Без запитів до /admin", filter.ExcludeHandler == "admin")}
+              <button>Показати</button> <a class="btn grey" href="/admin/log">Скинути</a>
+            </form>
+            <p>Знайдено записів: <b>{entries.Count}</b></p>{LogTable(entries)}
+            """;
+        return View(r, "Журнал запитів", "/admin/log", body);
+    }
+
+    // ================================================================ статистика
+    private HttpResponse Stats(HttpRequest r)
+    {
+        var period = r.Query.GetValueOrDefault("period") ?? "day";
+        DateTime? from = period switch
+        {
+            "hour" => DateTime.UtcNow.AddHours(-1), "day" => DateTime.UtcNow.AddDays(-1),
+            "week" => DateTime.UtcNow.AddDays(-7), _ => null,
+        };
+        var st = services.Log.GetStatistics(from);
+        string Bars<T>(IEnumerable<KeyValuePair<T, long>> data, Func<T, string> label)
+        {
+            var list = data.ToList();
+            long max = list.Count == 0 ? 1 : Math.Max(1, list.Max(p => p.Value));
+            return Table(["Значення", "Запитів", ""], list.Select(p => new[]
+            {
+                label(p.Key), p.Value.ToString(), $"<span class=\"bar\" style=\"width:{300 * p.Value / max}px\"></span>",
+            }));
+        }
+        var periods = new[] { ("hour", "остання година"), ("day", "остання доба"), ("week", "останній тиждень"), ("all", "увесь час") };
+        var body = $"""
+            <form class="card" method="get" action="/admin/stats">{Select("period", "Період", periods, period)} <button>Показати</button></form>
+            <div class="kpi">запитів<b>{st.TotalRequests}</b></div>
+            <div class="kpi">помилок<b>{st.ErrorRate:P1}</b></div>
+            <div class="kpi">середній час<b>{st.AverageDurationMs:0.00} мс</b></div>
+            <div class="kpi">максимальний час<b>{st.MaxDurationMs:0.0} мс</b></div>
+            <div class="kpi">передано<b>{st.TotalBytes / 1024.0:0.0} КБ</b></div>
+            <h2>За кодом відповіді</h2>{Bars(st.ByStatus, k => $"<b class=\"{StatusClass(k)}\">{k}</b> {E(StatusCodes.Reason(k))}")}
+            <h2>За методом</h2>{Bars(st.ByMethod, k => E(k))}
+            <h2>Найпопулярніші шляхи</h2>{Bars(st.TopPaths.Select(p => new KeyValuePair<string, long>(p.Path, p.Count)), k => $"<code>{E(k)}</code>")}
+            """;
+        return View(r, "Статистика запитів", "/admin/stats", body);
+    }
+
+    // ================================================================ налаштування
+    private HttpResponse Settings(HttpRequest r)
+    {
+        var s = services.SettingsRepository.LoadServerSettings();
+        var modes = new[] { (nameof(ProcessingMode.AsyncEvent), "асинхронний (подієвий)"),
+                            (nameof(ProcessingMode.ThreadPerConnection), "потік на з'єднання") };
+        var binds = new[] { ("127.0.0.1", "127.0.0.1 – лише цей комп'ютер"), ("0.0.0.0", "0.0.0.0 – усі мережеві інтерфейси") };
+        var body = $"""
+            <form class="card" method="post" action="/admin/settings">
+              {Input("port", "Порт", s.Port, "number", "min=\"1\" max=\"65535\"")}
+              {Select("bind_address", "Адреса прослуховування", binds, s.BindAddress)}
+              {Select("mode", "Режим обробки", modes, s.Mode.ToString())}
+              {Input("max_connections", "Макс. з'єднань", s.MaxConnections, "number", "min=\"1\" max=\"10000\"")}
+              {Input("request_timeout_ms", "Тайм-аут запиту, мс", s.RequestTimeoutMs, "number", "min=\"100\"")}
+              {Input("server_name", "Заголовок Server", s.ServerName)}
+              {Checkbox("log_requests", "Вести журнал запитів", s.LogRequests)}
+              <button>Зберегти</button>
+            </form>
+            <p>Зміни зберігаються в БД і застосовуються після перезапуску сервера.</p>
+            """;
+        return View(r, "Налаштування сервера", "/admin/settings", body);
+    }
+
+    private HttpResponse SaveSettings(HttpRequest r)
+    {
+        var errors = new List<string>();
+        int Int(string key, int min, int max)
+        {
+            if (int.TryParse(r.Param(key), out var v) && v >= min && v <= max) return v;
+            errors.Add($"{key}: ціле число від {min} до {max}");
+            return min;
+        }
+        var s = new ServerSettings
+        {
+            Port = Int("port", 1, 65535), MaxConnections = Int("max_connections", 1, 10_000),
+            RequestTimeoutMs = Int("request_timeout_ms", 100, 600_000),
+            BindAddress = r.Param("bind_address") is "0.0.0.0" ? "0.0.0.0" : "127.0.0.1",
+            Mode = Enum.TryParse<ProcessingMode>(r.Param("mode"), out var m) ? m : ProcessingMode.AsyncEvent,
+            ServerName = string.IsNullOrWhiteSpace(r.Param("server_name")) ? "MiniHttpServer/1.0" : r.Param("server_name")!.Trim(),
+            LogRequests = r.Param("log_requests") == "1",
+        };
+        if (errors.Count > 0) return Done("/admin/settings", "Помилки: " + string.Join("; ", errors), true);
+        services.SettingsRepository.SaveServerSettings(s);
+        return Done("/admin/settings", "Налаштування збережено; вони застосуються після перезапуску сервера");
+    }
+}

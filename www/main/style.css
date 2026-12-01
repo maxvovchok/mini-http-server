@@ -1,0 +1,8 @@
+body { font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; margin: 0; color: #222; background: #fafbfc; }
+header { display: flex; align-items: center; gap: 12px; background: #1f3b5b; color: #fff; padding: 8px 24px; }
+header h1 { font-size: 22px; margin: 0; }
+main { padding: 16px 24px; max-width: 900px; }
+table { border-collapse: collapse; }
+th, td { border: 1px solid #ccd5df; padding: 6px 10px; text-align: left; }
+th { background: #e8eef5; }
+a { color: #2e6bb0; }

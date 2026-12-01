@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <title>@Site.Name</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="icon" href="/img/logo.svg">
+</head>
+<body>
+  <header><img src="/img/logo.svg" alt="" width="40"> <h1>@Site.Name</h1></header>
+  <main>
+    <p>Ця сторінка сформована сервером <b>@Server.Name</b> з файлу <code>index.chtml</code>.</p>
+    <table>
+      <tr><th>Метод і шлях</th><td>@Request.Method @Request.Path</td></tr>
+      <tr><th>Хост</th><td>@Request.Host</td></tr>
+      <tr><th>Ваша адреса</th><td>@Request.RemoteAddress</td></tr>
+      <tr><th>Браузер</th><td>@Request.UserAgent</td></tr>
+      <tr><th>Час сервера</th><td>@Now</td></tr>
+      <tr><th>Параметр ?name=</th><td>@Query.name</td></tr>
+    </table>
+    <p><a href="/about.html">Про сервер</a> · <a href="/old-page">Старе посилання (301)</a> ·
+       <a href="/missing">Неіснуюча сторінка (404)</a> · <a href="/admin">Адмін-панель</a></p>
+    <p><small>Електронна пошта: student@@kpi.ua</small></p>
+  </main>
+</body>
+</html>

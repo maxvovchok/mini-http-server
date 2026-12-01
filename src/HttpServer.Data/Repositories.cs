@@ -107,6 +107,7 @@ public sealed class SqliteRequestLogRepository(SqliteDatabase db)
         if (f.StatusCode is { } code) { where.Add("status_code = $code"); args.Add(("$code", code)); }
         if (!string.IsNullOrWhiteSpace(f.Method)) { where.Add("method = $m"); args.Add(("$m", f.Method.ToUpperInvariant())); }
         if (!string.IsNullOrWhiteSpace(f.PathContains)) { where.Add("path LIKE $p"); args.Add(("$p", $"%{f.PathContains}%")); }
+        if (!string.IsNullOrWhiteSpace(f.ExcludeHandler)) { where.Add("handler <> $xh"); args.Add(("$xh", f.ExcludeHandler)); }
         args.Add(("$lim", Math.Clamp(f.Limit, 1, 10_000)));
         return QueryList($"SELECT * FROM request_log {Sql(where)} ORDER BY id DESC LIMIT $lim", args.ToArray());
     }

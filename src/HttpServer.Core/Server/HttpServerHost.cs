@@ -1,0 +1,159 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
+using HttpServer.Core.Domain;
+using HttpServer.Core.Http;
+
+namespace HttpServer.Core.Server;
+
+/// <summary>
+/// HTTP-сервер: приймає TCP-з'єднання, читає запит, передає його маршрутизатору, надсилає відповідь
+/// і записує запит у журнал. Обробка з'єднань – у двох режимах (налаштування Mode):
+/// ThreadPerConnection – окремий потік на кожне з'єднання, AsyncEvent – асинхронні задачі пулу потоків.
+/// Кількість одночасних з'єднань обмежена MaxConnections, зайвим відповідається 503.
+/// </summary>
+public sealed class HttpServerHost(ServerServices services, RequestRouter router)
+{
+    private TcpListener? _listener;
+    private CancellationTokenSource? _cts;
+    private Task? _acceptLoop;
+    private SemaphoreSlim _slots = new(1);
+    private int _active;
+
+    public ServerSettings Settings { get; private set; } = services.Settings;
+    public bool IsRunning => _listener is not null;
+    public int Port => (_listener?.LocalEndpoint as IPEndPoint)?.Port ?? Settings.Port;
+    public DateTime? StartedAt { get; private set; }
+    public int ActiveConnections => Volatile.Read(ref _active);
+
+    /// <summary>Подія після обробки кожного запиту (для виводу в консоль, статистики тощо).</summary>
+    public event Action<RequestLogEntry>? RequestCompleted;
+
+    public void Start()
+    {
+        if (IsRunning) throw new InvalidOperationException("Сервер уже запущено");
+        Settings = services.Settings;
+        _listener = new TcpListener(IPAddress.Parse(Settings.BindAddress), Settings.Port);
+        _listener.Start();
+        _cts = new CancellationTokenSource();
+        _slots = new SemaphoreSlim(Settings.MaxConnections);
+        StartedAt = DateTime.UtcNow;
+        _acceptLoop = Task.Run(() => AcceptLoopAsync(_cts.Token));
+    }
+
+    public async Task StopAsync()
+    {
+        if (!IsRunning) return;
+        _cts!.Cancel();
+        _listener!.Stop();
+        try { await _acceptLoop!; } catch (OperationCanceledException) { }
+        // чекаємо завершення з'єднань, що обробляються (не довше 5 с)
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (ActiveConnections > 0 && DateTime.UtcNow < deadline) await Task.Delay(20);
+        _listener = null;
+        StartedAt = null;
+    }
+
+    private async Task AcceptLoopAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            TcpClient client;
+            try { client = await _listener!.AcceptTcpClientAsync(ct); }
+            catch (Exception e) when (e is OperationCanceledException or ObjectDisposedException or SocketException) { break; }
+            Dispatch(client);
+        }
+    }
+
+    private void Dispatch(TcpClient client)
+    {
+        if (!_slots.Wait(0))
+        {
+            _ = RejectAsync(client);
+            return;
+        }
+        Interlocked.Increment(ref _active);
+        if (Settings.Mode == ProcessingMode.ThreadPerConnection)
+        {
+            var thread = new Thread(() =>
+            {
+                try { ProcessAsync(client).GetAwaiter().GetResult(); }
+                finally { Release(); }
+            }) { IsBackground = true, Name = "http-connection" };
+            thread.Start();
+        }
+        else
+        {
+            _ = Task.Run(async () =>
+            {
+                try { await ProcessAsync(client); }
+                finally { Release(); }
+            });
+        }
+    }
+
+    private void Release()
+    {
+        Interlocked.Decrement(ref _active);
+        _slots.Release();
+    }
+
+    private static async Task RejectAsync(TcpClient client)
+    {
+        using (client)
+        {
+            var r = HttpResponse.Error(503, "Перевищено кількість одночасних з'єднань.");
+            r.Headers["Retry-After"] = "1";
+            r.Headers["Connection"] = "close";
+            try { await r.WriteToAsync(client.GetStream(), true); } catch (IOException) { }
+        }
+    }
+
+    private async Task ProcessAsync(TcpClient client)
+    {
+        using (client)
+        {
+            var sw = Stopwatch.StartNew();
+            var stream = client.GetStream();
+            var remote = (client.Client.RemoteEndPoint as IPEndPoint)?.Address.ToString() ?? "?";
+            HttpRequest? request = null;
+            RouteResult result;
+            using var timeout = new CancellationTokenSource(Settings.RequestTimeoutMs);
+            try
+            {
+                request = await HttpRequestParser.ReadAsync(stream, remote, timeout.Token);
+                if (request is null) return;          // клієнт закрив з'єднання без запиту
+                result = router.Route(request);
+            }
+            catch (HttpParseException e) { result = new(HttpResponse.Error(e.StatusCode, e.Message), "error", null); }
+            catch (OperationCanceledException) { result = new(HttpResponse.Error(408), "error", null); }
+            catch (IOException) { return; }
+            catch (Exception e) { result = new(HttpResponse.Error(500, e.Message), "error", null); }
+
+            var response = result.Response;
+            response.Headers["Server"] = Settings.ServerName;
+            response.Headers["Date"] = DateTime.UtcNow.ToString("R", CultureInfo.InvariantCulture);
+            response.Headers["Connection"] = "close";
+            try { await response.WriteToAsync(stream, request?.Method != "HEAD"); }
+            catch (IOException) { /* клієнт закрив з'єднання */ }
+            sw.Stop();
+
+            var entry = new RequestLogEntry
+            {
+                Timestamp = DateTime.UtcNow, SiteId = result.SiteId,
+                Method = request?.Method ?? "?", Path = request?.Path ?? "?",
+                Query = string.IsNullOrEmpty(request?.QueryString) ? null : request!.QueryString,
+                StatusCode = response.StatusCode, BytesSent = response.Body.Length,
+                DurationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 3), ClientAddress = remote,
+                UserAgent = request?.UserAgent, Handler = result.Handler,
+            };
+            if (Settings.LogRequests)
+            {
+                try { services.Log.Add(entry); }
+                catch (Exception) { /* збій журналу не повинен зривати обслуговування */ }
+            }
+            RequestCompleted?.Invoke(entry);
+        }
+    }
+}

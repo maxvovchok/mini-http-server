@@ -1,77 +1,61 @@
-﻿using HttpServer.Core.Domain;
-using HttpServer.Core.Repositories;
-using HttpServer.Data;
+﻿using HttpServer.App;
+using HttpServer.Core.Domain;
 
-// ЛР2: демонстрація доменної моделі та шару доступу до даних (Repository + SQLite).
-// Запуск: dotnet run --project src/HttpServer.App -- [файл_бд]
-var dbFile = args.Length > 0 ? args[0] : "server.db";
-if (File.Exists(dbFile)) File.Delete(dbFile);
+// MiniHttpServer – HTTP-сервер з адмін-панеллю (лабораторний цикл ТРПЗ, тема №2).
+//   dotnet run --project src/HttpServer.App -- serve [--db server.db] [--port 8080] [--mode AsyncEvent|ThreadPerConnection]
+//   dotnet run --project src/HttpServer.App -- demo-db [файл.db]       – демонстрація репозиторіїв (ЛР2)
+// Запускати з кореня репозиторію: відносні шляхи сайтів (www/...) рахуються від поточного каталогу.
+var command = args.Length > 0 ? args[0] : "serve";
+var opts = Options.Parse(args.Skip(1).ToArray());
 
-var db = new SqliteDatabase(dbFile);
-db.EnsureCreated();
-ISiteRepository sites = new SqliteSiteRepository(db);
-IRedirectRuleRepository redirects = new SqliteRedirectRuleRepository(db);
-IRequestLogRepository log = new SqliteRequestLogRepository(db);
-ISettingsRepository settings = new SqliteSettingsRepository(db);
-IPeerRepository peers = new SqlitePeerRepository(db);
-
-Console.WriteLine($"БД: {dbFile}");
-
-// --- налаштування сервера
-settings.SaveServerSettings(new ServerSettings { Port = 8080, MaxConnections = 50, Mode = ProcessingMode.AsyncEvent });
-Console.WriteLine("\n[settings]");
-foreach (var (k, v) in settings.GetAll()) Console.WriteLine($"  {k} = {v}");
-Console.WriteLine($"  -> завантажено: порт {settings.LoadServerSettings().Port}, режим {settings.LoadServerSettings().Mode}");
-
-// --- сайти (віртуальні хости): Add / GetAll / Update / FindByHost
-var main = new Site { Name = "Головний сайт", HostName = "*", RootPath = "wwwroot/main" };
-var docs = new Site { Name = "Документація", HostName = "docs.local", RootPath = "wwwroot/docs", DefaultDocument = "index.html" };
-sites.Add(main);
-sites.Add(docs);
-docs.RootPath = "wwwroot/documentation";
-sites.Update(docs);
-Console.WriteLine("\n[sites]");
-foreach (var s in sites.GetAll()) Console.WriteLine($"  {s}");
-Console.WriteLine($"  FindByHost(\"docs.local:8080\") -> {sites.FindByHost("docs.local:8080")?.Name}");
-Console.WriteLine($"  FindByHost(\"example.com\")     -> {sites.FindByHost("example.com")?.Name}");
-
-// --- правила перенаправлення
-redirects.Add(new RedirectRule { SiteId = main.Id, FromPath = "/old", ToUrl = "/new.chtml", StatusCode = 301 });
-redirects.Add(new RedirectRule { SiteId = main.Id, FromPath = "/kpi", ToUrl = "https://kpi.ua", StatusCode = 302 });
-Console.WriteLine("\n[redirect_rules]");
-foreach (var r in redirects.GetBySite(main.Id)) Console.WriteLine($"  {r}");
-Console.WriteLine($"  Find(main, \"/old\") -> {redirects.Find(main.Id, "/old")?.ToUrl}");
-
-// --- журнал запитів: синтетичні записи для перевірки вибірок і статистики
-var rnd = new Random(3);
-string[] paths = ["/", "/index.chtml", "/style.css", "/logo.png", "/old", "/missing"];
-var t0 = new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc);
-for (int i = 0; i < 40; i++)
+switch (command)
 {
-    var path = paths[rnd.Next(paths.Length)];
-    var code = path switch { "/old" => 301, "/missing" => 404, _ => 200 };
-    log.Add(new RequestLogEntry
-    {
-        Timestamp = t0.AddSeconds(i * 15), SiteId = main.Id, Method = i % 7 == 0 ? "POST" : "GET", Path = path,
-        StatusCode = code, BytesSent = code == 200 ? rnd.Next(300, 9000) : 0, DurationMs = Math.Round(rnd.NextDouble() * 12, 2),
-        ClientAddress = "127.0.0.1", UserAgent = "curl/8.7", Handler = code switch { 301 => "redirect", 404 => "error", _ => "static" },
-    });
+    case "demo-db":
+        DemoDb.Run(opts.Positional.FirstOrDefault() ?? "demo.db");
+        break;
+    case "serve":
+        await Serve(opts);
+        break;
+    default:
+        Console.WriteLine("Команди: serve | demo-db");
+        return 1;
 }
-Console.WriteLine("\n[request_log] останні 5 записів з кодом 200:");
-foreach (var e in log.Query(new RequestLogFilter { StatusCode = 200, Limit = 5 })) Console.WriteLine($"  {e}");
-var st = log.GetStatistics();
-Console.WriteLine($"\n[статистика] запитів: {st.TotalRequests}, байт: {st.TotalBytes}, " +
-                  $"сер. час: {st.AverageDurationMs:0.00} мс, частка помилок: {st.ErrorRate:P1}");
-Console.WriteLine("  за кодами: " + string.Join(", ", st.ByStatus.Select(p => $"{p.Key}: {p.Value}")));
-Console.WriteLine("  за методами: " + string.Join(", ", st.ByMethod.Select(p => $"{p.Key}: {p.Value}")));
-Console.WriteLine("  топ шляхів: " + string.Join(", ", st.TopPaths.Select(p => $"{p.Path} ({p.Count})")));
+return 0;
 
-// --- вузли P2P
-peers.Add(new PeerNode { Address = "127.0.0.1", Port = 9091, NodeName = "node-b" });
-Console.WriteLine("\n[peers]");
-foreach (var p in peers.GetAll()) Console.WriteLine($"  {p}");
+static async Task Serve(Options o)
+{
+    var app = ServerApp.Create(o.Get("db") ?? "server.db");
+    if (o.Get("port") is { } p) app.Services.Settings.Port = int.Parse(p);
+    if (o.Get("mode") is { } m) app.Services.Settings.Mode = Enum.Parse<ProcessingMode>(m);
+    app.Host.RequestCompleted += e =>
+        Console.WriteLine($"{e.Timestamp.ToLocalTime():HH:mm:ss} {e.ClientAddress,-15} {e.Method,-5} {e.Path,-30} {e.StatusCode} " +
+                          $"{e.BytesSent,7} B {e.DurationMs,7:0.0} ms [{e.Handler}]");
+    app.Host.Start();
+    Console.WriteLine($"Сервер працює: http://{app.Host.Settings.BindAddress}:{app.Host.Port}/  (режим {app.Host.Settings.Mode})");
+    Console.WriteLine($"Адмін-панель: http://127.0.0.1:{app.Host.Port}/admin   Зупинка: Ctrl+C");
 
-// --- видалення сайту: каскадно видаляються правила, у журналі site_id стає NULL
-sites.Delete(main.Id);
-Console.WriteLine($"\n[delete] сайт #{main.Id} видалено: правил лишилось {redirects.GetAll().Count}, " +
-                  $"записів журналу без сайту: {log.Query(new RequestLogFilter { Limit = 1000 }).Count(e => e.SiteId is null)}");
+    var stop = new TaskCompletionSource();
+    Console.CancelKeyPress += (_, e) => { e.Cancel = true; stop.TrySetResult(); };
+    AppDomain.CurrentDomain.ProcessExit += (_, _) => stop.TrySetResult();
+    await stop.Task;
+    await app.Host.StopAsync();
+    Console.WriteLine("Сервер зупинено.");
+}
+
+/// <summary>Розбір аргументів виду --ключ значення.</summary>
+internal sealed record Options(Dictionary<string, string> Named, List<string> Positional)
+{
+    public string? Get(string key) => Named.TryGetValue(key, out var v) ? v : null;
+
+    public static Options Parse(string[] a)
+    {
+        var named = new Dictionary<string, string>();
+        var pos = new List<string>();
+        for (int i = 0; i < a.Length; i++)
+        {
+            if (a[i].StartsWith("--") && i + 1 < a.Length) named[a[i][2..]] = a[++i];
+            else pos.Add(a[i]);
+        }
+        return new Options(named, pos);
+    }
+}
