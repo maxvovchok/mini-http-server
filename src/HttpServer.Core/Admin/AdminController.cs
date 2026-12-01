@@ -1,6 +1,7 @@
 using System.Globalization;
 using HttpServer.Core.Domain;
 using HttpServer.Core.Http;
+using HttpServer.Core.Http.Building;
 using HttpServer.Core.Repositories;
 using HttpServer.Core.Server;
 using HttpServer.Core.Server.States;
@@ -17,6 +18,7 @@ public sealed class AdminController(ServerServices services)
 {
     /// <summary>Хост сервера – для показу стану (задається після створення хоста).</summary>
     public HttpServerHost? Host { get; set; }
+    private static readonly ResponseDirector R = ResponseDirector.Default;
 
     public HttpResponse Handle(HttpRequest r) => (r.Method, r.Path.TrimEnd('/')) switch
     {
@@ -34,14 +36,14 @@ public sealed class AdminController(ServerServices services)
         ("POST", "/admin/server/pause") => Control(() => Host!.Pause(), "Сервер призупинено: сайти відповідають 503"),
         ("POST", "/admin/server/resume") => Control(() => Host!.Resume(), "Роботу сайтів відновлено"),
         ("POST", "/admin/server/restart") => Restart(),
-        _ => HttpResponse.Error(404, $"Сторінки адмін-панелі {r.Path} немає."),
+        _ => R.Error(404, $"Сторінки адмін-панелі {r.Path} немає."),
     };
 
     private static HttpResponse Done(string location, string message, bool error = false) =>
-        HttpResponse.Redirect($"{location}{(location.Contains('?') ? '&' : '?')}msg={Uri.EscapeDataString(message)}{(error ? "&err=1" : "")}", 303);
+        R.Redirect($"{location}{(location.Contains('?') ? '&' : '?')}msg={Uri.EscapeDataString(message)}{(error ? "&err=1" : "")}", 303);
 
     private static HttpResponse View(HttpRequest r, string title, string active, string body) =>
-        HttpResponse.Html(Page(title, body, active, r.Query.GetValueOrDefault("msg"), r.Query.ContainsKey("err")));
+        R.Html(Page(title, body, active, r.Query.GetValueOrDefault("msg"), r.Query.ContainsKey("err")));
 
     private static string Local(DateTime utc) => utc.ToLocalTime().ToString("dd.MM.yyyy HH:mm:ss");
 
@@ -96,7 +98,7 @@ public sealed class AdminController(ServerServices services)
         var host = Host!;
         var port = services.SettingsRepository.LoadServerSettings().Port;
         _ = Task.Run(async () => { await Task.Delay(300); await host.RestartAsync(); });
-        var r = HttpResponse.Html(Page("Перезапуск", $"<p>Сервер перезапускається на порту {port}…</p>" +
+        var r = R.Html(Page("Перезапуск", $"<p>Сервер перезапускається на порту {port}…</p>" +
             $"<script>setTimeout(()=>location.href='http://'+location.hostname+':{port}/admin?msg=" +
             $"{Uri.EscapeDataString("Сервер перезапущено")}',1500)</script>", "/admin"));
         return r;

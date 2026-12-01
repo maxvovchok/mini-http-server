@@ -82,6 +82,7 @@ public sealed class ServerEndToEndTests : IAsyncLifetime
     private ServerServices _services = null!;
     private HttpServerHost _host = null!;
     private HttpClient _http = null!;
+    public int Port => _host.Port;
 
     public static int FreePort()
     {

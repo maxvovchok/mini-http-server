@@ -1,4 +1,5 @@
 using HttpServer.Core.Http;
+using HttpServer.Core.Http.Building;
 
 namespace HttpServer.Core.Server.States;
 
@@ -50,7 +51,7 @@ public sealed class StoppedState : ServerStateBase
     public override Task StopAsync(HttpServerHost host) => Task.CompletedTask;   // уже зупинено
 
     public override RouteResult Handle(HttpServerHost host, HttpRequest request) =>
-        new(HttpResponse.Error(503, "Сервер зупинено."), "state", null);
+        new(ResponseDirector.Default.Error(503, "Сервер зупинено."), "state", null);
 }
 
 /// <summary>Сервер працює: усі запити передаються маршрутизатору.</summary>
@@ -93,8 +94,7 @@ public sealed class PausedState : ServerStateBase
     {
         if (request.Path == "/admin" || request.Path.StartsWith("/admin/", StringComparison.Ordinal))
             return host.Router.Route(request);
-        var r = HttpResponse.Error(503, "Сервер на технічному обслуговуванні. Спробуйте пізніше.");
-        r.Headers["Retry-After"] = "60";
-        return new(r, "state", null);
+        return new(ResponseDirector.Default.ServiceUnavailable("Сервер на технічному обслуговуванні. Спробуйте пізніше.", 60),
+                   "state", null);
     }
 }

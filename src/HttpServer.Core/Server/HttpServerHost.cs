@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Sockets;
 using HttpServer.Core.Domain;
 using HttpServer.Core.Http;
+using HttpServer.Core.Http.Building;
 using HttpServer.Core.Repositories;
 using HttpServer.Core.Server.States;
 
@@ -21,6 +22,7 @@ public sealed class HttpServerHost(ServerServices services, RequestRouter router
     private IServerState _state = StoppedState.Instance;
     private readonly object _stateLock = new();
     private readonly List<(DateTime At, string From, string To)> _history = [];
+    private static readonly ResponseDirector R = ResponseDirector.Default;
     private TcpListener? _listener;
     private CancellationTokenSource? _cts;
     private Task? _acceptLoop;
@@ -141,8 +143,7 @@ public sealed class HttpServerHost(ServerServices services, RequestRouter router
     {
         using (client)
         {
-            var r = HttpResponse.Error(503, "Перевищено кількість одночасних з'єднань.");
-            r.Headers["Retry-After"] = "1";
+            var r = R.ServiceUnavailable("Перевищено кількість одночасних з'єднань.", 1);
             r.Headers["Connection"] = "close";
             try { await r.WriteToAsync(client.GetStream(), true); } catch (IOException) { }
         }
@@ -164,10 +165,10 @@ public sealed class HttpServerHost(ServerServices services, RequestRouter router
                 if (request is null) return;          // клієнт закрив з'єднання без запиту
                 result = _state.Handle(this, request);
             }
-            catch (HttpParseException e) { result = new(HttpResponse.Error(e.StatusCode, e.Message), "error", null); }
-            catch (OperationCanceledException) { result = new(HttpResponse.Error(408), "error", null); }
+            catch (HttpParseException e) { result = new(R.Error(e.StatusCode, e.Message), "error", null); }
+            catch (OperationCanceledException) { result = new(R.Error(408), "error", null); }
             catch (IOException) { return; }
-            catch (Exception e) { result = new(HttpResponse.Error(500, e.Message), "error", null); }
+            catch (Exception e) { result = new(R.Error(500, e.Message), "error", null); }
 
             var response = result.Response;
             response.Headers["Server"] = Settings.ServerName;
