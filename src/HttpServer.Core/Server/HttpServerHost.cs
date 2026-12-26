@@ -6,15 +6,19 @@ using HttpServer.Core.Domain;
 using HttpServer.Core.Http;
 using HttpServer.Core.Http.Building;
 using HttpServer.Core.Repositories;
+using HttpServer.Core.Server.Connections;
+using HttpServer.Core.Server.Filters;
 using HttpServer.Core.Server.Mediation;
 using HttpServer.Core.Server.States;
 
 namespace HttpServer.Core.Server;
 
 /// <summary>
-/// HTTP-сервер: приймає TCP-з'єднання, читає запит, передає його маршрутизатору, надсилає відповідь
-/// і записує запит у журнал. Обробка з'єднань – у двох режимах (налаштування Mode):
-/// ThreadPerConnection – окремий потік на кожне з'єднання, AsyncEvent – асинхронні задачі пулу потоків.
+/// HTTP-сервер: приймає TCP-з'єднання, читає запити, передає кожен конвеєру фільтрів (Chain of Responsibility),
+/// надсилає відповідь і повідомляє про запит посередника. З'єднання HTTP/1.1 постійні (keep-alive): в одному
+/// з'єднанні обробляється до KeepAliveMaxRequests запитів, між запитами – не довше KeepAliveTimeoutMs.
+/// Спосіб обробки з'єднань – стратегія IConnectionStrategy (Strategy), що обирається за налаштуванням Mode:
+/// окремий потік на з'єднання або асинхронні задачі пулу потоків.
 /// Кількість одночасних з'єднань обмежена MaxConnections, зайвим відповідається 503.
 /// Контекст шаблону State: операції керування і обробка запиту делегуються поточному стану (IServerState).
 /// Колега шаблону Mediator: про оброблені запити, зміну стану і відхилені з'єднання повідомляє посередника,
@@ -31,6 +35,8 @@ public sealed class HttpServerHost(ServerServices services, RequestRouter router
     private Task? _acceptLoop;
     private SemaphoreSlim _slots = new(1);
     private int _active;
+    private IConnectionStrategy _strategy = new AsyncTaskStrategy();
+    private RequestFilter _pipeline = null!;
 
     public ServerSettings Settings { get; private set; } = services.Settings;
     public RequestRouter Router { get; } = router;
@@ -40,6 +46,22 @@ public sealed class HttpServerHost(ServerServices services, RequestRouter router
     public int Port => (_listener?.LocalEndpoint as IPEndPoint)?.Port ?? Settings.Port;
     public DateTime? StartedAt { get; private set; }
     public int ActiveConnections => Volatile.Read(ref _active);
+    /// <summary>Стратегія обробки з'єднань, обрана під час останнього запуску.</summary>
+    public IConnectionStrategy Strategy => _strategy;
+    /// <summary>Перша ланка конвеєра обробки запиту.</summary>
+    public RequestFilter Pipeline => _pipeline ??= new StateDispatchFilter(this);
+
+    /// <summary>
+    /// Задати ланки конвеєра (у порядку виконання); останньою завжди стає передача запиту поточному стану.
+    /// </summary>
+    public void UseFilters(params RequestFilter[] filters)
+    {
+        RequestFilter terminal = new StateDispatchFilter(this);
+        if (filters.Length == 0) { _pipeline = terminal; return; }
+        for (int i = 0; i < filters.Length - 1; i++) filters[i].SetNext(filters[i + 1]);
+        filters[^1].SetNext(terminal);
+        _pipeline = filters[0];
+    }
 
     /// <summary>Подія зміни стану: (попередній, новий).</summary>
     public event Action<IServerState, IServerState>? StateChanged;
@@ -80,6 +102,7 @@ public sealed class HttpServerHost(ServerServices services, RequestRouter router
         _listener.Start();
         _cts = new CancellationTokenSource();
         _slots = new SemaphoreSlim(Settings.MaxConnections);
+        _strategy = ConnectionStrategies.For(Settings.Mode);
         StartedAt = DateTime.UtcNow;
         _acceptLoop = Task.Run(() => AcceptLoopAsync(_cts.Token));
     }
@@ -116,23 +139,13 @@ public sealed class HttpServerHost(ServerServices services, RequestRouter router
             return;
         }
         Interlocked.Increment(ref _active);
-        if (Settings.Mode == ProcessingMode.ThreadPerConnection)
+        var token = _cts!.Token;
+        _strategy.Run(async () =>
         {
-            var thread = new Thread(() =>
-            {
-                try { ProcessAsync(client).GetAwaiter().GetResult(); }
-                finally { Release(); }
-            }) { IsBackground = true, Name = "http-connection" };
-            thread.Start();
-        }
-        else
-        {
-            _ = Task.Run(async () =>
-            {
-                try { await ProcessAsync(client); }
-                finally { Release(); }
-            });
-        }
+            try { await ProcessConnectionAsync(client, token); }
+            catch (Exception) { /* з'єднання розірвано; сервер працює далі */ }
+            finally { Release(); }
+        });
     }
 
     private void Release()
@@ -152,45 +165,78 @@ public sealed class HttpServerHost(ServerServices services, RequestRouter router
         }
     }
 
-    private async Task ProcessAsync(TcpClient client)
+    /// <summary>Обробка з'єднання: запити читаються один за одним, поки клієнт і налаштування дозволяють keep-alive.</summary>
+    private async Task ProcessConnectionAsync(TcpClient client, CancellationToken serverToken)
     {
         using (client)
         {
-            var sw = Stopwatch.StartNew();
             var stream = client.GetStream();
             var remote = (client.Client.RemoteEndPoint as IPEndPoint)?.Address.ToString() ?? "?";
-            HttpRequest? request = null;
-            RouteResult result;
-            using var timeout = new CancellationTokenSource(Settings.RequestTimeoutMs);
-            try
-            {
-                request = await HttpRequestParser.ReadAsync(stream, remote, timeout.Token);
-                if (request is null) return;          // клієнт закрив з'єднання без запиту
-                result = _state.Handle(this, request);
-            }
-            catch (HttpParseException e) { result = new(R.Error(e.StatusCode, e.Message), "error", null); }
-            catch (OperationCanceledException) { result = new(R.Error(408), "error", null); }
-            catch (IOException) { return; }
-            catch (Exception e) { result = new(R.Error(500, e.Message), "error", null); }
-
-            var response = result.Response;
-            response.Headers["Server"] = Settings.ServerName;
-            response.Headers["Date"] = DateTime.UtcNow.ToString("R", CultureInfo.InvariantCulture);
-            response.Headers["Connection"] = "close";
-            try { await response.WriteToAsync(stream, request?.Method != "HEAD"); }
-            catch (IOException) { /* клієнт закрив з'єднання */ }
-            sw.Stop();
-
-            var entry = new RequestLogEntry
-            {
-                Timestamp = DateTime.UtcNow, SiteId = result.SiteId,
-                Method = request?.Method ?? "?", Path = request?.Path ?? "?",
-                Query = string.IsNullOrEmpty(request?.QueryString) ? null : request!.QueryString,
-                StatusCode = response.StatusCode, BytesSent = response.Body.Length,
-                DurationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 3), ClientAddress = remote,
-                UserAgent = request?.UserAgent, Handler = result.Handler,
-            };
-            Send(new RequestCompleted(entry));      // журнал, статистика, консоль – справа посередника
+            if (remote.StartsWith("::ffff:", StringComparison.Ordinal)) remote = remote[7..];
+            var reader = new HttpConnectionReader(stream);
+            Send(new ConnectionOpened(remote));
+            for (int served = 0; await ServeOneAsync(reader, stream, remote, served, serverToken); served++) { }
         }
     }
+
+    /// <summary>Один цикл «запит – відповідь»; повертає true, якщо з'єднання лишається відкритим.</summary>
+    private async Task<bool> ServeOneAsync(HttpConnectionReader reader, Stream stream, string remote, int served,
+                                           CancellationToken serverToken)
+    {
+        var settings = Settings;
+        var sw = new Stopwatch();
+        HttpRequest? request = null;
+        RouteResult result;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(serverToken);
+        timeout.CancelAfter(served == 0 ? settings.RequestTimeoutMs : settings.KeepAliveTimeoutMs);
+        try
+        {
+            request = await reader.ReadAsync(remote, timeout.Token);
+            if (request is null) return false;                 // клієнт закрив з'єднання між запитами
+            sw.Start();
+            result = Pipeline.Handle(request);
+        }
+        catch (HttpParseException e) { sw.Start(); result = new(R.Error(e.StatusCode, e.Message), "error", null); }
+        catch (OperationCanceledException)
+        {
+            // простій постійного з'єднання або зупинка сервера – закриваємо мовчки; повільний клієнт – 408
+            if (serverToken.IsCancellationRequested || !reader.RequestStarted) return false;
+            sw.Start();
+            result = new(R.Error(408), "error", null);
+        }
+        catch (IOException) { return false; }
+        catch (Exception e) { sw.Start(); result = new(R.Error(500, e.Message), "error", null); }
+
+        var response = result.Response;
+        int left = settings.KeepAliveMaxRequests - served - 1;
+        bool keepAlive = request is { WantsKeepAlive: true } && settings.KeepAliveTimeoutMs > 0 && left > 0
+                         && !serverToken.IsCancellationRequested && !IsProtocolError(response.StatusCode)
+                         && !response.Headers.ContainsKey("Connection");
+        response.Headers["Server"] = settings.ServerName;
+        response.Headers["Date"] = DateTime.UtcNow.ToString("R", CultureInfo.InvariantCulture);
+        if (keepAlive)
+        {
+            response.Headers["Connection"] = "keep-alive";
+            response.Headers["Keep-Alive"] = $"timeout={settings.KeepAliveTimeoutMs / 1000}, max={left}";
+        }
+        else response.Headers["Connection"] = "close";
+        try { await response.WriteToAsync(stream, request?.Method != "HEAD"); }
+        catch (IOException) { keepAlive = false; }         // клієнт закрив з'єднання
+        sw.Stop();
+
+        var entry = new RequestLogEntry
+        {
+            Timestamp = DateTime.UtcNow, SiteId = result.SiteId,
+            Method = request?.Method ?? "?", Path = request?.Path ?? "?",
+            Query = string.IsNullOrEmpty(request?.QueryString) ? null : request!.QueryString,
+            StatusCode = response.StatusCode, BytesSent = response.Body.Length,
+            DurationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 3), ClientAddress = remote,
+            UserAgent = request?.UserAgent, Handler = result.Handler,
+        };
+        Send(new RequestCompleted(entry));      // журнал, статистика, консоль – справа посередника
+        return keepAlive;
+    }
+
+    /// <summary>Після помилки формату стан потоку невідомий – з'єднання закривається.</summary>
+    private static bool IsProtocolError(int status) => status is 400 or 408 or 413 or 431 or 501 or 505;
 }

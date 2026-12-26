@@ -20,8 +20,7 @@ public sealed class StateTests : IAsyncLifetime
     {
         var db = new SqliteDatabase(_db);
         db.EnsureCreated();
-        _services = new ServerServices(new SqliteSiteRepository(db), new SqliteRedirectRuleRepository(db),
-            new SqliteRequestLogRepository(db), new SqlitePeerRepository(db), new SqliteSettingsRepository(db));
+        _services = SqliteServices.Create(db);
         var root = Directory.CreateTempSubdirectory("st").FullName;
         File.WriteAllText(Path.Combine(root, "index.html"), "ok");
         _services.Sites.Add(new Site { Name = "S", HostName = "*", RootPath = root, DefaultDocument = "index.html" });

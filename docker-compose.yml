@@ -1,0 +1,14 @@
+# docker compose up -d   → http://localhost:8080/ , адмін-панель http://localhost:8080/admin (admin / MHS_ADMIN_PASSWORD)
+services:
+  web:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      MHS_ADMIN_PASSWORD: ${MHS_ADMIN_PASSWORD:-ChangeMe2026}
+    volumes:
+      - mhs-data:/data
+      - ./www:/app/www
+    restart: unless-stopped
+volumes:
+  mhs-data:

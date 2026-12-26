@@ -13,6 +13,8 @@ public sealed class Site
     public string RootPath { get; set; } = "wwwroot";
     public string DefaultDocument { get; set; } = "index.chtml";
     public bool IsEnabled { get; set; } = true;
+    /// <summary>Показувати перелік файлів каталогу, якщо в ньому немає документа за замовчуванням.</summary>
+    public bool AllowDirectoryListing { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
     public override string ToString() => $"#{Id} {Name} ({HostName} -> {RootPath})";
@@ -62,6 +64,42 @@ public sealed class PeerNode
     public bool IsActive { get; set; } = true;
 
     public override string ToString() => $"#{Id} {NodeName ?? "?"} {Address}:{Port}";
+}
+
+/// <summary>Роль користувача адмін-панелі: адміністратор може все, спостерігач – лише переглядати.</summary>
+public enum UserRole { Admin, Viewer }
+
+/// <summary>Користувач адмін-панелі. Пароль зберігається лише як хеш PBKDF2 із сіллю.</summary>
+public sealed class AdminUser
+{
+    public int Id { get; set; }
+    public string Login { get; set; } = "";
+    public string PasswordHash { get; set; } = "";
+    public UserRole Role { get; set; } = UserRole.Admin;
+    public bool IsActive { get; set; } = true;
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime? LastLoginAt { get; set; }
+
+    public override string ToString() => $"#{Id} {Login} ({Role})";
+}
+
+/// <summary>Дія правила доступу.</summary>
+public enum AccessAction { Allow, Deny }
+
+/// <summary>
+/// Правило доступу за IP-адресою клієнта: окрема адреса (10.0.0.5) або підмережа CIDR (192.168.0.0/24).
+/// Правила перевіряються за зростанням Priority; перше, що підійшло, вирішує; якщо не підійшло жодне – доступ дозволено.
+/// </summary>
+public sealed class AccessRule
+{
+    public int Id { get; set; }
+    public string Pattern { get; set; } = "";
+    public AccessAction Action { get; set; } = AccessAction.Deny;
+    public int Priority { get; set; } = 100;
+    public string? Comment { get; set; }
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+
+    public override string ToString() => $"#{Id} {Action} {Pattern} (пріоритет {Priority})";
 }
 
 /// <summary>Параметр конфігурації сервера (ключ – значення).</summary>

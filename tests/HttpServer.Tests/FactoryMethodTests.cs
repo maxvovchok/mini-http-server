@@ -20,8 +20,7 @@ public sealed class FactoryMethodTests : IDisposable
     {
         var db = new SqliteDatabase(_dbFile);
         db.EnsureCreated();
-        _services = new ServerServices(new SqliteSiteRepository(db), new SqliteRedirectRuleRepository(db),
-            new SqliteRequestLogRepository(db), new SqlitePeerRepository(db), new SqliteSettingsRepository(db));
+        _services = SqliteServices.Create(db);
         File.WriteAllText(Path.Combine(_root, "index.chtml"), "<b>@Request.Path</b>");
         File.WriteAllText(Path.Combine(_root, "app.js"), "let x = 1;");
         var site = new Site { Name = "S", HostName = "*", RootPath = _root };

@@ -13,46 +13,27 @@ public static class HttpRequestParser
     private static readonly byte[] HeaderEnd = "\r\n\r\n"u8.ToArray();
     private static readonly string[] KnownMethods = ["GET", "HEAD", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"];
 
-    /// <summary>Повертає null, якщо клієнт закрив з'єднання, не надіславши жодного байта.</summary>
-    public static async Task<HttpRequest?> ReadAsync(Stream stream, string remoteAddress, CancellationToken ct)
+    /// <summary>Читання одного запиту з потоку (з'єднання без keep-alive). Null – клієнт закрив з'єднання без запиту.</summary>
+    public static Task<HttpRequest?> ReadAsync(Stream stream, string remoteAddress, CancellationToken ct) =>
+        new HttpConnectionReader(stream).ReadAsync(remoteAddress, ct);
+
+    /// <summary>Перевірки заголовків, що впливають на тіло; повертає довжину тіла.</summary>
+    internal static int BodyLength(IReadOnlyDictionary<string, string> headers)
     {
-        var buffer = new byte[8192];
-        using var head = new MemoryStream();
-        int headerEnd = -1;
-        while (headerEnd < 0)
-        {
-            int n = await stream.ReadAsync(buffer, ct);
-            if (n == 0)
-            {
-                if (head.Length == 0) return null;
-                throw new HttpParseException("З'єднання закрито до кінця заголовків");
-            }
-            head.Write(buffer, 0, n);
-            if (head.Length > MaxHeaderBytes + 4)
-                throw new HttpParseException("Заголовки запиту занадто великі", 431);
-            headerEnd = IndexOf(head.GetBuffer(), (int)head.Length, HeaderEnd);
-        }
-
-        var all = head.GetBuffer();
-        var headText = Encoding.ASCII.GetString(all, 0, headerEnd);
-        var (method, target, version, headers) = ParseHead(headText);
-
-        // тіло: частина вже прочитана разом із заголовками, решту дочитуємо
+        if (headers.ContainsKey("Transfer-Encoding"))
+            throw new HttpParseException("Transfer-Encoding у запитах не підтримується, вкажіть Content-Length", 501);
         int contentLength = 0;
         if (headers.TryGetValue("Content-Length", out var cl) && (!int.TryParse(cl, out contentLength) || contentLength < 0))
             throw new HttpParseException("Некоректний Content-Length");
         if (contentLength > MaxBodyBytes) throw new HttpParseException("Тіло запиту занадто велике", 413);
-        var body = new byte[contentLength];
-        int already = Math.Min((int)head.Length - (headerEnd + 4), contentLength);
-        Array.Copy(all, headerEnd + 4, body, 0, already);
-        while (already < contentLength)
-        {
-            int n = await stream.ReadAsync(body.AsMemory(already, contentLength - already), ct);
-            if (n == 0) throw new HttpParseException("З'єднання закрито до кінця тіла запиту");
-            already += n;
-        }
-        return Build(method, target, version, headers, body, remoteAddress);
+        return contentLength;
     }
+
+    internal static (string, string, string, Dictionary<string, string>) ParseHeadText(string text) => ParseHead(text);
+    internal static HttpRequest BuildRequest(string method, string target, string version, Dictionary<string, string> headers,
+                                             byte[] body, string remote) => Build(method, target, version, headers, body, remote);
+    internal static int Find(byte[] data, int length, byte[] pattern) => IndexOf(data, length, pattern);
+    internal static ReadOnlySpan<byte> HeaderTerminator => HeaderEnd;
 
     /// <summary>Розбір запиту з тексту (для тестів і утиліт).</summary>
     public static HttpRequest Parse(string raw, string remoteAddress = "127.0.0.1")

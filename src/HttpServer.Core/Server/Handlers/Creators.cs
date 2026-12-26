@@ -52,3 +52,11 @@ public sealed class StaticFileHandlerCreator : HandlerCreator
     public override bool CanHandle(RequestContext ctx) => ctx.FileKind == StaticFiles.Kind.Found;
     protected override IRequestHandler CreateHandler() => new StaticFileHandler();
 }
+
+/// <summary>Курсова: перелік вмісту каталогу – новий вид ресурсу, доданий новим творцем без зміни маршрутизатора.</summary>
+public sealed class DirectoryListingHandlerCreator : HandlerCreator
+{
+    public override bool CanHandle(RequestContext ctx) =>
+        ctx.FileKind == StaticFiles.Kind.Directory && ctx.Site is { AllowDirectoryListing: true };
+    protected override IRequestHandler CreateHandler() => new DirectoryListingHandler();
+}

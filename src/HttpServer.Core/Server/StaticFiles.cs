@@ -5,7 +5,8 @@ namespace HttpServer.Core.Server;
 /// <summary>Відображення шляху запиту на файл у кореневому каталозі сайту.</summary>
 public static class StaticFiles
 {
-    public enum Kind { Found, NotFound, Forbidden }
+    /// <summary>Found – файл; Directory – каталог без документа за замовчуванням (можливий перелік вмісту).</summary>
+    public enum Kind { Found, NotFound, Forbidden, Directory }
 
     /// <summary>
     /// Повертає повний шлях до файлу. Шляхи, що виходять за межі кореня сайту (/../), заборонені;
@@ -30,7 +31,7 @@ public static class StaticFiles
                 var candidate = Path.Combine(full, doc);
                 if (File.Exists(candidate)) return (Kind.Found, candidate);
             }
-            return (Kind.NotFound, null);
+            return (Kind.Directory, full);
         }
         if (Path.GetFileName(full).StartsWith('.')) return (Kind.Forbidden, null);   // приховані файли
         return File.Exists(full) ? (Kind.Found, full) : (Kind.NotFound, null);

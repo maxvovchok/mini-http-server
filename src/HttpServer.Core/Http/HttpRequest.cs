@@ -21,6 +21,31 @@ public sealed class HttpRequest
     /// <summary>Поля форми (application/x-www-form-urlencoded) з тіла POST-запиту.</summary>
     public IReadOnlyDictionary<string, string> Form { get; init; } = new Dictionary<string, string>();
 
+    /// <summary>Дані, які фільтри конвеєра передають далі (напр. сесія користувача адмін-панелі).</summary>
+    public Dictionary<string, object> Items { get; } = new();
+
+    /// <summary>Значення cookie з заголовка Cookie.</summary>
+    public string? Cookie(string name)
+    {
+        if (!Headers.TryGetValue("Cookie", out var header)) return null;
+        foreach (var part in header.Split(';'))
+        {
+            int eq = part.IndexOf('=');
+            if (eq > 0 && part[..eq].Trim() == name) return part[(eq + 1)..].Trim();
+        }
+        return null;
+    }
+
+    /// <summary>Чи хоче клієнт залишити з'єднання відкритим (HTTP/1.1 – так, якщо не Connection: close).</summary>
+    public bool WantsKeepAlive
+    {
+        get
+        {
+            var c = Headers.TryGetValue("Connection", out var v) ? v.ToLowerInvariant() : "";
+            return Version == "HTTP/1.1" ? !c.Contains("close") : c.Contains("keep-alive");
+        }
+    }
+
     public string Host => Headers.TryGetValue("Host", out var h) ? h : "";
     public string? UserAgent => Headers.TryGetValue("User-Agent", out var u) ? u : null;
     public string BodyText => Encoding.UTF8.GetString(Body);

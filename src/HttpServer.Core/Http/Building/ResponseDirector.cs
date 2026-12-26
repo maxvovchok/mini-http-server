@@ -35,8 +35,51 @@ public sealed class ResponseDirector(Func<IResponseBuilder> newBuilder)
         if (request is not null && NotModified(request, etag, lastModified))
             return newBuilder().Status(304).Header("ETag", etag).LastModified(lastModified)
                 .CacheFor(TimeSpan.FromMinutes(10)).Build();
+        if (request is not null && RangeOf(request, etag, data.Length) is { } range)
+        {
+            if (range.Start < 0)          // діапазон поза файлом
+                return newBuilder().Status(416).Header("Content-Range", $"bytes */{data.Length}").Header("Accept-Ranges", "bytes")
+                    .ContentType("text/plain; charset=utf-8").Body(StatusCodes.Description(416)).Build();
+            var part = data[(int)range.Start..(int)(range.End + 1)];
+            return newBuilder().Status(206).ContentType(contentType).Body(part).LastModified(lastModified)
+                .Header("ETag", etag).Header("Accept-Ranges", "bytes")
+                .Header("Content-Range", $"bytes {range.Start}-{range.End}/{data.Length}")
+                .CacheFor(TimeSpan.FromMinutes(10)).Build();
+        }
         return newBuilder().Status(200).ContentType(contentType).Body(data).LastModified(lastModified).WithETag()
+            .Header("Accept-Ranges", "bytes")
             .CacheFor(TimeSpan.FromMinutes(10)).CompressFor(request?.Headers.GetValueOrDefault("Accept-Encoding")).Build();
+    }
+
+    /// <summary>
+    /// Запит частини файлу (Range: bytes=a-b, a-, -n). null – віддати файл повністю (заголовка немає, кілька діапазонів
+    /// або If-Range не збігається з ETag); Start &lt; 0 – діапазон неможливо задовольнити (416).
+    /// </summary>
+    public static (long Start, long End)? RangeOf(HttpRequest r, string etag, long length)
+    {
+        if (!r.Headers.TryGetValue("Range", out var h) || !h.StartsWith("bytes=", StringComparison.OrdinalIgnoreCase)) return null;
+        if (r.Headers.TryGetValue("If-Range", out var ifRange) && ifRange.Trim() != etag) return null;
+        var spec = h[6..].Trim();
+        if (spec.Contains(',')) return null;                  // кілька діапазонів – віддаємо файл цілком (дозволено RFC 9110)
+        int dash = spec.IndexOf('-');
+        if (dash < 0) return null;
+        var (a, b) = (spec[..dash].Trim(), spec[(dash + 1)..].Trim());
+        long start, end;
+        if (a.Length == 0)                                    // останні n байтів
+        {
+            if (!long.TryParse(b, NumberStyles.None, CultureInfo.InvariantCulture, out var n) || n == 0) return (-1, -1);
+            start = Math.Max(0, length - n);
+            end = length - 1;
+        }
+        else
+        {
+            if (!long.TryParse(a, NumberStyles.None, CultureInfo.InvariantCulture, out start)) return null;
+            if (start >= length) return (-1, -1);           // початок за межами файлу
+            end = b.Length == 0 ? length - 1
+                : long.TryParse(b, NumberStyles.None, CultureInfo.InvariantCulture, out var e) ? Math.Min(e, length - 1) : -2;
+            if (end == -2 || end < start) return null;        // синтаксично некоректний – ігнорується
+        }
+        return start >= length || length == 0 ? (-1, -1) : (start, end);
     }
 
     public HttpResponse Redirect(string location, int status = 302)

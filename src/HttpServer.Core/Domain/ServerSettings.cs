@@ -23,6 +23,18 @@ public sealed class ServerSettings
     public int PeerPort { get; set; }
     /// <summary>Початкові вузли «адреса:порт» через кому (далі вузли знаходять одне одного самі).</summary>
     public string PeerSeeds { get; set; } = "";
+    /// <summary>Скільки чекати наступного запиту в постійному з'єднанні (HTTP keep-alive); 0 – вимкнено.</summary>
+    public int KeepAliveTimeoutMs { get; set; } = 5_000;
+    /// <summary>Найбільша кількість запитів в одному з'єднанні.</summary>
+    public int KeepAliveMaxRequests { get; set; } = 100;
+    /// <summary>Обмеження частоти: запитів за хвилину з однієї IP-адреси; 0 – без обмеження.</summary>
+    public int RateLimitPerMinute { get; set; } = 600;
+    /// <summary>Скільки запитів поспіль дозволено понад середню частоту (місткість «відра»).</summary>
+    public int RateLimitBurst { get; set; } = 100;
+    /// <summary>Скільки днів зберігати журнал запитів; 0 – без обмеження.</summary>
+    public int LogRetentionDays { get; set; } = 30;
+    /// <summary>Тривалість сесії адмін-панелі без активності, хв.</summary>
+    public int SessionTimeoutMinutes { get; set; } = 30;
 
     public static ServerSettings FromPairs(IReadOnlyDictionary<string, string> p)
     {
@@ -37,6 +49,12 @@ public sealed class ServerSettings
         if (p.TryGetValue("node_name", out v) && v.Length > 0) s.NodeName = v;
         if (p.TryGetValue("peer_port", out v) && int.TryParse(v, out var pp)) s.PeerPort = pp;
         if (p.TryGetValue("peer_seeds", out v)) s.PeerSeeds = v;
+        if (p.TryGetValue("keep_alive_timeout_ms", out v) && int.TryParse(v, out var ka)) s.KeepAliveTimeoutMs = ka;
+        if (p.TryGetValue("keep_alive_max_requests", out v) && int.TryParse(v, out var km)) s.KeepAliveMaxRequests = km;
+        if (p.TryGetValue("rate_limit_per_minute", out v) && int.TryParse(v, out var rl)) s.RateLimitPerMinute = rl;
+        if (p.TryGetValue("rate_limit_burst", out v) && int.TryParse(v, out var rb)) s.RateLimitBurst = rb;
+        if (p.TryGetValue("log_retention_days", out v) && int.TryParse(v, out var lr)) s.LogRetentionDays = lr;
+        if (p.TryGetValue("session_timeout_minutes", out v) && int.TryParse(v, out var st)) s.SessionTimeoutMinutes = st;
         return s;
     }
 
@@ -52,5 +70,11 @@ public sealed class ServerSettings
         new("node_name", NodeName),
         new("peer_port", PeerPort.ToString()),
         new("peer_seeds", PeerSeeds),
+        new("keep_alive_timeout_ms", KeepAliveTimeoutMs.ToString()),
+        new("keep_alive_max_requests", KeepAliveMaxRequests.ToString()),
+        new("rate_limit_per_minute", RateLimitPerMinute.ToString()),
+        new("rate_limit_burst", RateLimitBurst.ToString()),
+        new("log_retention_days", LogRetentionDays.ToString()),
+        new("session_timeout_minutes", SessionTimeoutMinutes.ToString()),
     ];
 }

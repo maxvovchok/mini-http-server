@@ -16,19 +16,20 @@ public sealed class SqliteSiteRepository(SqliteDatabase db) : SqliteRepositoryBa
         RootPath = r.GetString(r.GetOrdinal("root_path")),
         DefaultDocument = r.GetString(r.GetOrdinal("default_document")),
         IsEnabled = r.GetInt64(r.GetOrdinal("is_enabled")) != 0,
+        AllowDirectoryListing = r.GetInt64(r.GetOrdinal("allow_listing")) != 0,
         CreatedAt = FromDb(r.GetString(r.GetOrdinal("created_at"))),
     };
 
     public override int Add(Site s) => s.Id = (int)Insert(
-        "INSERT INTO sites(name, host_name, root_path, default_document, is_enabled, created_at) " +
-        "VALUES ($n, $h, $r, $d, $e, $c)",
+        "INSERT INTO sites(name, host_name, root_path, default_document, is_enabled, allow_listing, created_at) " +
+        "VALUES ($n, $h, $r, $d, $e, $l, $c)",
         ("$n", s.Name), ("$h", s.HostName.ToLowerInvariant()), ("$r", s.RootPath), ("$d", s.DefaultDocument),
-        ("$e", s.IsEnabled ? 1 : 0), ("$c", ToDb(s.CreatedAt)));
+        ("$e", s.IsEnabled ? 1 : 0), ("$l", s.AllowDirectoryListing ? 1 : 0), ("$c", ToDb(s.CreatedAt)));
 
     public override bool Update(Site s) => Execute(
-        "UPDATE sites SET name=$n, host_name=$h, root_path=$r, default_document=$d, is_enabled=$e WHERE id=$id",
+        "UPDATE sites SET name=$n, host_name=$h, root_path=$r, default_document=$d, is_enabled=$e, allow_listing=$l WHERE id=$id",
         ("$n", s.Name), ("$h", s.HostName.ToLowerInvariant()), ("$r", s.RootPath), ("$d", s.DefaultDocument),
-        ("$e", s.IsEnabled ? 1 : 0), ("$id", s.Id)) > 0;
+        ("$e", s.IsEnabled ? 1 : 0), ("$l", s.AllowDirectoryListing ? 1 : 0), ("$id", s.Id)) > 0;
 
     public Site? FindByHost(string host)
     {
@@ -189,6 +190,77 @@ public sealed class SqlitePeerRepository(SqliteDatabase db) : SqliteRepositoryBa
 
     public PeerNode? Find(string address, int port) =>
         QueryList("SELECT * FROM peers WHERE address = $a AND port = $p", ("$a", address), ("$p", port)).FirstOrDefault();
+}
+
+public sealed class SqliteUserRepository(SqliteDatabase db) : SqliteRepositoryBase<AdminUser, int>(db), IUserRepository
+{
+    protected override string Table => "users";
+
+    protected override AdminUser Map(SqliteDataReader r) => new()
+    {
+        Id = r.GetInt32(r.GetOrdinal("id")),
+        Login = r.GetString(r.GetOrdinal("login")),
+        PasswordHash = r.GetString(r.GetOrdinal("password_hash")),
+        Role = Enum.Parse<UserRole>(r.GetString(r.GetOrdinal("role"))),
+        IsActive = r.GetInt64(r.GetOrdinal("is_active")) != 0,
+        CreatedAt = FromDb(r.GetString(r.GetOrdinal("created_at"))),
+        LastLoginAt = Str(r, "last_login_at") is { } t ? FromDb(t) : null,
+    };
+
+    public override int Add(AdminUser u) => u.Id = (int)Insert(
+        "INSERT INTO users(login, password_hash, role, is_active, created_at, last_login_at) VALUES ($l, $p, $r, $a, $c, $t)",
+        ("$l", u.Login), ("$p", u.PasswordHash), ("$r", u.Role.ToString()), ("$a", u.IsActive ? 1 : 0),
+        ("$c", ToDb(u.CreatedAt)), ("$t", u.LastLoginAt is { } t ? ToDb(t) : null));
+
+    public override bool Update(AdminUser u) => Execute(
+        "UPDATE users SET login=$l, password_hash=$p, role=$r, is_active=$a, last_login_at=$t WHERE id=$id",
+        ("$l", u.Login), ("$p", u.PasswordHash), ("$r", u.Role.ToString()), ("$a", u.IsActive ? 1 : 0),
+        ("$t", u.LastLoginAt is { } t ? ToDb(t) : null), ("$id", u.Id)) > 0;
+
+    public AdminUser? FindByLogin(string login) =>
+        QueryList("SELECT * FROM users WHERE login = $l", ("$l", login.Trim())).FirstOrDefault();
+
+    public int Count()
+    {
+        using var c = Db.Open();
+        using var cmd = Command(c, "SELECT COUNT(*) FROM users", []);
+        return (int)(long)cmd.ExecuteScalar()!;
+    }
+}
+
+public sealed class SqliteAccessRuleRepository(SqliteDatabase db)
+    : SqliteRepositoryBase<AccessRule, int>(db), IAccessRuleRepository
+{
+    protected override string Table => "access_rules";
+
+    protected override AccessRule Map(SqliteDataReader r) => new()
+    {
+        Id = r.GetInt32(r.GetOrdinal("id")),
+        Pattern = r.GetString(r.GetOrdinal("pattern")),
+        Action = Enum.Parse<AccessAction>(r.GetString(r.GetOrdinal("action"))),
+        Priority = r.GetInt32(r.GetOrdinal("priority")),
+        Comment = Str(r, "comment"),
+        CreatedAt = FromDb(r.GetString(r.GetOrdinal("created_at"))),
+    };
+
+    public override int Add(AccessRule a) => a.Id = (int)Insert(
+        "INSERT INTO access_rules(pattern, action, priority, comment, created_at) VALUES ($p, $a, $o, $c, $t)",
+        ("$p", a.Pattern), ("$a", a.Action.ToString()), ("$o", a.Priority), ("$c", a.Comment), ("$t", ToDb(a.CreatedAt)));
+
+    public override bool Update(AccessRule a) => Execute(
+        "UPDATE access_rules SET pattern=$p, action=$a, priority=$o, comment=$c WHERE id=$id",
+        ("$p", a.Pattern), ("$a", a.Action.ToString()), ("$o", a.Priority), ("$c", a.Comment), ("$id", a.Id)) > 0;
+
+    public IReadOnlyList<AccessRule> GetOrdered() => QueryList("SELECT * FROM access_rules ORDER BY priority, id");
+}
+
+/// <summary>Усі SQLite-репозиторії сервера над однією БД (для застосунку і тестів).</summary>
+public static class SqliteServices
+{
+    public static Core.Server.ServerServices Create(SqliteDatabase db) => new(
+        new SqliteSiteRepository(db), new SqliteRedirectRuleRepository(db), new SqliteRequestLogRepository(db),
+        new SqlitePeerRepository(db), new SqliteSettingsRepository(db), new SqliteUserRepository(db),
+        new SqliteAccessRuleRepository(db));
 }
 
 public sealed class SqliteSettingsRepository(SqliteDatabase db) : ISettingsRepository

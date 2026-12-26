@@ -66,6 +66,14 @@ public sealed class LiveStatistics : Colleague
 
     public void Rejected() => Interlocked.Increment(ref _rejected);
 
+    private long _connections, _blocked;
+    /// <summary>Відкрито TCP-з'єднань (з keep-alive їх менше, ніж запитів).</summary>
+    public long Connections => Interlocked.Read(ref _connections);
+    /// <summary>Запитів, відхилених ланками захисту (403 за IP, 429, недостатні права).</summary>
+    public long BlockedCount => Interlocked.Read(ref _blocked);
+    public void ConnectionOpened() => Interlocked.Increment(ref _connections);
+    public void Blocked() => Interlocked.Increment(ref _blocked);
+
     public void OnStateChanged(IServerState state)
     {
         lock (_lock)

@@ -18,6 +18,12 @@ public sealed record SiteChanged(string Action, Site Site) : ServerEvent;
 public sealed record FlushLogRequested : ServerEvent;
 public sealed record PeerJoined(string Name, string Address, bool Introduced) : ServerEvent;
 public sealed record PeerLost(string Name, string Address) : ServerEvent;
+public sealed record ConnectionOpened(string Remote) : ServerEvent;
+/// <summary>Ланка конвеєра відхилила запит (заборонена адреса, ліміт частоти, недостатні права).</summary>
+public sealed record RequestBlocked(string Filter, string Remote, int Status, string Reason) : ServerEvent;
+public sealed record AccessRulesChanged(string Description) : ServerEvent;
+/// <summary>Дії з обліковими записами: вхід, невдала спроба, вихід, створення, зміна пароля, видалення.</summary>
+public sealed record UserActivity(string Login, string Action, string Remote) : ServerEvent;
 
 /// <summary>
 /// Посередник (Mediator): колеги не знають один про одного і повідомляють лише посередника,
@@ -48,6 +54,10 @@ public sealed class ServerMediator : IServerMediator
     public ConsoleMonitor? Console { get; }
     /// <summary>Вузол P2P (ЛР9): запускається і зупиняється разом із сервером.</summary>
     public P2P.PeerNodeService? Peers { get; set; }
+    /// <summary>Ланка правил доступу: посередник скидає її кеш після зміни правил.</summary>
+    public Filters.IpAccessFilter? AccessFilter { get; set; }
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTime> _lastBlockNote = new();
+    private DateTime _nextRetention = DateTime.MinValue;
 
     public ServerMediator(ServerServices services, RequestLogWriter logger, LiveStatistics statistics,
                           ErrorRateWatcher watcher, EventJournal journal, ConsoleMonitor? console)
@@ -69,11 +79,34 @@ public sealed class ServerMediator : IServerMediator
                 Statistics.Record(rc.Entry);
                 Watcher.Observe(rc.Entry);
                 Console?.Request(rc.Entry);
+                ApplyRetentionIfDue();
+                break;
+            case ConnectionOpened:
+                Statistics.ConnectionOpened();
+                break;
+            case RequestBlocked rb:
+                Statistics.Blocked();
+                // у журнал подій – не частіше разу на хвилину для пари (ланка, адреса), щоб атака не витіснила інші події
+                var key = rb.Filter + "|" + rb.Remote;
+                if (!_lastBlockNote.TryGetValue(key, out var last) || e.At - last > TimeSpan.FromMinutes(1))
+                {
+                    _lastBlockNote[key] = e.At;
+                    Journal.Add(e.At, "захист", $"{rb.Status} для {rb.Remote} ({rb.Filter}): {rb.Reason}");
+                    Console?.Warn($"Відхилено запит від {rb.Remote}: {rb.Reason}");
+                }
+                break;
+            case AccessRulesChanged ac:
+                AccessFilter?.Invalidate();
+                Journal.Add(e.At, "доступ", ac.Description);
+                break;
+            case UserActivity ua:
+                Journal.Add(e.At, "користувачі", $"{ua.Login}: {ua.Action} ({ua.Remote})");
+                if (ua.Action.StartsWith("невдал")) Console?.Warn($"Невдала спроба входу «{ua.Login}» з {ua.Remote}");
                 break;
             case StateChanged sc:
                 Statistics.OnStateChanged(sc.To);
                 if (sc.To is StoppedState) Logger.Flush();          // не втратити буфер журналу під час зупинки
-                if (sc.To is RunningState && sc.From is StoppedState) Peers?.Start();
+                if (sc.To is RunningState && sc.From is StoppedState) { Peers?.Start(); _nextRetention = DateTime.MinValue; }
                 if (sc.To is StoppedState) Peers?.Stop();
                 Journal.Add(e.At, "стан", $"{sc.From.Name} → {sc.To.Name}");
                 Console?.Info($"Стан сервера: {sc.From.Name} → {sc.To.Name}");
@@ -110,5 +143,18 @@ public sealed class ServerMediator : IServerMediator
                 Console?.Warn($"P2P: вузол {pl.Name} {pl.Address} недоступний");
                 break;
         }
+    }
+
+    /// <summary>Не частіше разу на годину видаляти записи журналу, старші за LogRetentionDays.</summary>
+    private void ApplyRetentionIfDue()
+    {
+        var days = _services.Settings.LogRetentionDays;
+        if (days <= 0 || DateTime.UtcNow < _nextRetention) return;
+        _nextRetention = DateTime.UtcNow.AddHours(1);
+        _ = Task.Run(() =>
+        {
+            var removed = _services.Log.DeleteOlderThan(DateTime.UtcNow.AddDays(-days));
+            if (removed > 0) Journal.Add(DateTime.UtcNow, "журнал", $"видалено {removed} записів, старших за {days} дн.");
+        });
     }
 }

@@ -102,8 +102,7 @@ public class CompositeTests
         var dbFile = Path.Combine(Path.GetTempPath(), $"cmp_{Guid.NewGuid():N}.db");
         var db = new SqliteDatabase(dbFile);
         db.EnsureCreated();
-        var services = new ServerServices(new SqliteSiteRepository(db), new SqliteRedirectRuleRepository(db),
-            new SqliteRequestLogRepository(db), new SqlitePeerRepository(db), new SqliteSettingsRepository(db));
+        var services = SqliteServices.Create(db);
         var root = Directory.CreateTempSubdirectory("cmp").FullName;
         var file = Path.Combine(root, "p.chtml");
         File.WriteAllText(file, "@Request.Path @if (Stats.TotalRequests == 0) {порожньо}");

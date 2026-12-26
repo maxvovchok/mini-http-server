@@ -2,7 +2,8 @@
 using HttpServer.Core.Domain;
 
 // MiniHttpServer – HTTP-сервер з адмін-панеллю (лабораторний цикл ТРПЗ, тема №2).
-//   dotnet run --project src/HttpServer.App -- serve [--db server.db] [--port 8080] [--mode AsyncEvent|ThreadPerConnection]
+//   dotnet run --project src/HttpServer.App -- serve [--db server.db] [--port 8080] [--bind 0.0.0.0] [--mode AsyncEvent|ThreadPerConnection]
+//        [--admin-password пароль]   – пароль користувача admin під час першого запуску (інакше генерується)
 //        [--node ім'я --peer-port 9091 --peers 127.0.0.1:9092,...] [--www каталог_головного_сайту]   – вузол P2P (ЛР9)
 //   dotnet run --project src/HttpServer.App -- demo-db [файл.db]       – демонстрація репозиторіїв (ЛР2)
 //   dotnet run --project src/HttpServer.App -- chtml-tree [файл.chtml] – дерево вузлів сторінки (ЛР8)
@@ -36,8 +37,10 @@ return 0;
 
 static async Task Serve(Options o)
 {
-    var app = ServerApp.Create(o.Get("db") ?? "server.db");
+    var app = ServerApp.Create(o.Get("db") ?? Environment.GetEnvironmentVariable("MHS_DB") ?? "server.db",
+                               o.Get("admin-password") ?? Environment.GetEnvironmentVariable("MHS_ADMIN_PASSWORD"));
     if (o.Get("port") is { } p) app.Services.Settings.Port = int.Parse(p);
+    if (o.Get("bind") is { } b) app.Services.Settings.BindAddress = b;
     if (o.Get("mode") is { } m) app.Services.Settings.Mode = Enum.Parse<ProcessingMode>(m);
     if (o.Get("node") is { } n) app.Services.Settings.NodeName = n;                  // ЛР9: вузол P2P
     if (o.Get("peer-port") is { } pp) app.Services.Settings.PeerPort = int.Parse(pp);
@@ -50,6 +53,8 @@ static async Task Serve(Options o)
     app.Host.Start();
     Console.WriteLine($"Сервер працює: http://{app.Host.Settings.BindAddress}:{app.Host.Port}/  (режим {app.Host.Settings.Mode})");
     Console.WriteLine($"Адмін-панель: http://127.0.0.1:{app.Host.Port}/admin   Зупинка: Ctrl+C");
+    if (app.GeneratedAdminPassword is { } pwd)
+        Console.WriteLine($"Створено адміністратора: логін admin, пароль {pwd} – змініть його в адмін-панелі (Мій обліковий запис).");
     if (app.Services.Settings.PeerPort > 0)
         Console.WriteLine($"Вузол P2P «{app.Services.Settings.NodeName}» на порту {app.Services.Settings.PeerPort}" +
                           (app.Services.Settings.PeerSeeds.Length > 0 ? $", початкові вузли: {app.Services.Settings.PeerSeeds}" : ""));

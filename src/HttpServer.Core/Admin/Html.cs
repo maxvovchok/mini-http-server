@@ -11,14 +11,21 @@ public static class Html
     private static readonly (string Href, string Title)[] Menu =
     [
         ("/admin", "Огляд"), ("/admin/sites", "Сайти"), ("/admin/log", "Журнал запитів"),
-        ("/admin/stats", "Статистика"), ("/admin/peers", "Вузли P2P"), ("/admin/settings", "Налаштування"),
+        ("/admin/stats", "Статистика"), ("/admin/peers", "Вузли P2P"), ("/admin/access", "Доступ"),
+        ("/admin/users", "Користувачі"), ("/admin/settings", "Налаштування"),
     ];
 
-    public static string Page(string title, string body, string active, string? message = null, bool error = false)
+    /// <param name="user">Хто увійшов (показується в шапці з кнопкою виходу); null – вхід не виконано.</param>
+    /// <param name="warning">Постійне попередження над вмістом (напр. режим першого запуску без користувачів).</param>
+    public static string Page(string title, string body, string active, string? message = null, bool error = false,
+                              string? user = null, string? warning = null)
     {
         var nav = string.Join("", Menu.Select(m =>
             $"<a href=\"{m.Href}\"{(m.Href == active ? " class=\"on\"" : "")}>{E(m.Title)}</a>"));
-        var msg = message is null ? "" : $"<div class=\"msg{(error ? " err" : "")}\">{E(message)}</div>";
+        var msg = (warning is null ? "" : $"<div class=\"msg warn\">{warning}</div>") +
+                  (message is null ? "" : $"<div class=\"msg{(error ? " err" : "")}\">{E(message)}</div>");
+        var who = user is null ? "" :
+            $"<span class=\"who\"><a href=\"/admin/account\">{E(user)}</a> {PostButton("/admin/logout", "Вийти", "grey")}</span>";
         return $$"""
             <!DOCTYPE html>
             <html lang="uk"><head><meta charset="utf-8"><title>{{E(title)}} – MiniHttpServer</title><link rel="icon" href="data:,">
@@ -34,20 +41,45 @@ public static class Html
             th{background:#e8eef5} tr:nth-child(even) td{background:#fafbfd} td{word-break:break-word}
             td:first-child{white-space:nowrap}
             form.card,.card{background:#fff;border:1px solid #d5dbe3;padding:14px 16px;margin:10px 0;border-radius:4px}
-            label{display:inline-block;min-width:170px;font-size:13px} .row{margin:6px 0}
+            label{display:inline-block;min-width:270px;font-size:13px} .row{margin:6px 0}
             input[type=text],input[type=number],input[type=datetime-local],select{padding:4px 6px;border:1px solid #b9c3cf;border-radius:3px;min-width:240px}
             button,.btn{background:#2e6bb0;color:#fff;border:0;padding:6px 14px;border-radius:3px;cursor:pointer;font-size:13px;text-decoration:none;display:inline-block}
             button.danger{background:#b34040} button.grey{background:#6c7a89}
             .msg{background:#e3f4e1;border:1px solid #9fd29a;padding:8px 12px;margin-bottom:12px}
-            .msg.err{background:#fbe5e5;border-color:#e3a0a0}
+            .msg.err{background:#fbe5e5;border-color:#e3a0a0} .msg.warn{background:#fff4d6;border-color:#e6c46a}
+            .who{margin-left:auto;color:#cfe0f3;font-size:13px} .who a{color:#fff;margin-right:8px}
+            input[type=password]{padding:4px 6px;border:1px solid #b9c3cf;border-radius:3px;min-width:240px}
             .kpi{display:inline-block;background:#fff;border:1px solid #d5dbe3;padding:10px 16px;margin:0 10px 10px 0;min-width:150px}
             .kpi b{display:block;font-size:22px} .bar{background:#2e6bb0;height:12px;display:inline-block}
             .s2{color:#2a7a2a} .s3{color:#2e6bb0} .s4{color:#b36b00} .s5{color:#b34040} td.num{text-align:right}
             </style></head>
-            <body><header><b>MiniHttpServer</b><nav>{{nav}}</nav></header>
+            <body><header><b>MiniHttpServer</b><nav>{{nav}}</nav>{{who}}</header>
             <main><h1>{{E(title)}}</h1>{{msg}}{{body}}</main></body></html>
             """;
     }
+
+    /// <summary>Сторінка входу (без меню).</summary>
+    public static string LoginPage(string? message, string returnUrl, string login) => $$"""
+        <!DOCTYPE html>
+        <html lang="uk"><head><meta charset="utf-8"><title>Вхід – MiniHttpServer</title><link rel="icon" href="data:,">
+        <style>
+        body{font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;background:#1f3b5b;margin:0;display:flex;
+             align-items:center;justify-content:center;min-height:100vh}
+        form{background:#fff;padding:28px 32px;border-radius:6px;width:300px;box-shadow:0 6px 24px rgba(0,0,0,.25)}
+        h1{font-size:20px;margin:0 0 18px;color:#1f3b5b} label{display:block;font-size:13px;margin:10px 0 4px}
+        input{width:100%;box-sizing:border-box;padding:7px 8px;border:1px solid #b9c3cf;border-radius:3px}
+        button{margin-top:18px;width:100%;background:#2e6bb0;color:#fff;border:0;padding:9px;border-radius:3px;font-size:14px;cursor:pointer}
+        .err{background:#fbe5e5;border:1px solid #e3a0a0;padding:7px 10px;font-size:13px;margin-bottom:8px}
+        </style></head><body>
+        <form method="post" action="/admin/login">
+          <h1>MiniHttpServer – адмін-панель</h1>
+          {{(message is null ? "" : $"<div class=\"err\">{E(message)}</div>")}}
+          <input type="hidden" name="return" value="{{E(returnUrl)}}">
+          <label for="login">Логін</label><input id="login" name="login" value="{{E(login)}}" autofocus required>
+          <label for="password">Пароль</label><input id="password" name="password" type="password" required>
+          <button>Увійти</button>
+        </form></body></html>
+        """;
 
     public static string Table(IEnumerable<string> headers, IEnumerable<IEnumerable<string>> rows)
     {

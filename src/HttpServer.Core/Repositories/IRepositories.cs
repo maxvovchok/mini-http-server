@@ -39,6 +39,18 @@ public interface IPeerRepository : IRepository<PeerNode, int>
     PeerNode? Find(string address, int port);
 }
 
+public interface IUserRepository : IRepository<AdminUser, int>
+{
+    AdminUser? FindByLogin(string login);
+    int Count();
+}
+
+public interface IAccessRuleRepository : IRepository<AccessRule, int>
+{
+    /// <summary>Правила в порядку перевірки (пріоритет, потім id).</summary>
+    IReadOnlyList<AccessRule> GetOrdered();
+}
+
 public interface ISettingsRepository
 {
     string? Get(string key);

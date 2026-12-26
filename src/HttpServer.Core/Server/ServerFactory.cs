@@ -5,7 +5,8 @@ namespace HttpServer.Core.Server;
 
 /// <summary>Зібраний сервер: хост, адмін-панель, маршрутизатор і посередник з колегами.</summary>
 public sealed record ServerInstance(ServerServices Services, HttpServerHost Host, AdminController Admin,
-                                    RequestRouter Router, ServerMediator Mediator, P2P.PeerNodeService Peers);
+                                    RequestRouter Router, ServerMediator Mediator, P2P.PeerNodeService Peers,
+                                    Security.SessionStore Sessions, Filters.RequestFilter Pipeline);
 
 /// <summary>Складання об'єктів сервера в одному місці (використовують застосунок і тести).</summary>
 public static class ServerFactory
@@ -38,6 +39,18 @@ public static class ServerFactory
         mediator.Peers = peers;
         admin.P2P = peers;
         router.Register(new Handlers.PeerFileHandlerCreator(peers));
-        return new ServerInstance(services, host, admin, router, mediator, peers);
+        router.Register(new Handlers.DirectoryListingHandlerCreator());
+
+        // Конвеєр обробки запиту (Chain of Responsibility): IP-правила → ліміт частоти → автентифікація → стан сервера
+        var sessions = new Security.SessionStore(() => TimeSpan.FromMinutes(Math.Max(1, services.Settings.SessionTimeoutMinutes)));
+        var access = new Filters.IpAccessFilter(services.AccessRules);
+        var rate = new Filters.RateLimitFilter(new Security.RateLimiter(() => (services.Settings.RateLimitPerMinute, services.Settings.RateLimitBurst)));
+        var auth = new Filters.AdminAuthFilter(services.Users, sessions);
+        foreach (var f in new Filters.RequestFilter[] { access, rate, auth }) mediator.Attach(f);
+        host.UseFilters(access, rate, auth);
+        mediator.AccessFilter = access;
+        admin.Sessions = sessions;
+        admin.RateLimiter = rate.Limiter;
+        return new ServerInstance(services, host, admin, router, mediator, peers, sessions, host.Pipeline);
     }
 }

@@ -1,0 +1,20 @@
+# systemd-служба для Linux-сервера.
+#   sudo dotnet publish src/HttpServer.App -c Release -o /opt/minihttpserver && sudo cp -r www /opt/minihttpserver/
+#   sudo useradd -r -s /usr/sbin/nologin mhs && sudo chown -R mhs /opt/minihttpserver
+#   sudo cp deploy/minihttpserver.service /etc/systemd/system/ && sudo systemctl enable --now minihttpserver
+[Unit]
+Description=MiniHttpServer
+After=network.target
+
+[Service]
+User=mhs
+WorkingDirectory=/opt/minihttpserver
+ExecStart=/usr/bin/dotnet /opt/minihttpserver/HttpServer.App.dll serve --bind 0.0.0.0 --port 8080 --db /opt/minihttpserver/server.db
+Restart=on-failure
+RestartSec=5
+# порти < 1024 без root: AmbientCapabilities=CAP_NET_BIND_SERVICE і --port 80
+NoNewPrivileges=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

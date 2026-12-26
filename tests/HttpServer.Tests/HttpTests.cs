@@ -68,7 +68,7 @@ public class StaticFilesTests
         var site = new Site { RootPath = root, DefaultDocument = "index.chtml" };
 
         Assert.Equal(StaticFiles.Kind.Found, StaticFiles.Resolve(site, "/").Kind);
-        Assert.Equal(StaticFiles.Kind.NotFound, StaticFiles.Resolve(site, "/sub/").Kind);
+        Assert.Equal(StaticFiles.Kind.Directory, StaticFiles.Resolve(site, "/sub/").Kind);   // каталог без index – можливий перелік
         Assert.Equal(StaticFiles.Kind.NotFound, StaticFiles.Resolve(site, "/nope.txt").Kind);
         Assert.Equal(StaticFiles.Kind.Forbidden, StaticFiles.Resolve(site, "/../../etc/passwd").Kind);
     }
@@ -99,8 +99,7 @@ public sealed class ServerEndToEndTests : IAsyncLifetime
     {
         var db = new SqliteDatabase(_db);
         db.EnsureCreated();
-        _services = new ServerServices(new SqliteSiteRepository(db), new SqliteRedirectRuleRepository(db),
-            new SqliteRequestLogRepository(db), new SqlitePeerRepository(db), new SqliteSettingsRepository(db));
+        _services = SqliteServices.Create(db);
         _services.Settings.Port = FreePort();
         _services.Settings.Mode = mode;
         File.WriteAllText(Path.Combine(_root, "index.chtml"), "<p>@Request.Method @Request.Path @Query.q</p>");

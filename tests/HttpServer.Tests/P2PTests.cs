@@ -16,8 +16,7 @@ public sealed class P2PTests : IAsyncLifetime
     {
         var db = new SqliteDatabase(Path.Combine(Path.GetTempPath(), $"p2p_{name}_{Guid.NewGuid():N}.db"));
         db.EnsureCreated();
-        var services = new ServerServices(new SqliteSiteRepository(db), new SqliteRedirectRuleRepository(db),
-            new SqliteRequestLogRepository(db), new SqlitePeerRepository(db), new SqliteSettingsRepository(db));
+        var services = SqliteServices.Create(db);
         var root = Directory.CreateTempSubdirectory(name).FullName;
         File.WriteAllText(Path.Combine(root, $"{name}.txt"), $"файл вузла {name}");
         File.WriteAllText(Path.Combine(root, "secret.chtml"), "@Request.Path");

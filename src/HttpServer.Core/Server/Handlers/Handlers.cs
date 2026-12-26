@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net;
 using System.Text;
 using System.Text.Json;
 using HttpServer.Core.Admin;
@@ -95,10 +96,63 @@ public sealed class ServerStatusHandler(Func<HttpServerHost?> host) : IRequestHa
     }
 }
 
+/// <summary>
+/// Сторінка помилки. Якщо в кореневому каталозі сайту є errors/{код}.html – віддається вона (власний дизайн сайту),
+/// інакше – стандартна сторінка сервера.
+/// </summary>
 public sealed class ErrorHandler(int status, string? details = null) : IRequestHandler
 {
     public string Name => "error";
-    public RouteResult Handle(RequestContext ctx) =>
-        new(status == 405 ? ResponseDirector.Default.MethodNotAllowed("GET", "HEAD") : ResponseDirector.Default.Error(status, details),
-            Name, ctx.Site?.Id);
+    public RouteResult Handle(RequestContext ctx)
+    {
+        if (ctx.Site is { } site && CustomPage(site, status) is { } page)
+        {
+            var r = ResponseDirector.Default.Html(page, status, ctx.Request);
+            if (status == 405) r.Headers["Allow"] = "GET, HEAD";
+            return new(r, Name, site.Id);
+        }
+        return new(status == 405 ? ResponseDirector.Default.MethodNotAllowed("GET", "HEAD") : ResponseDirector.Default.Error(status, details),
+                   Name, ctx.Site?.Id);
+    }
+
+    public static string? CustomPage(Site site, int status)
+    {
+        var file = Path.Combine(site.RootPath, "errors", $"{status}.html");
+        return System.IO.File.Exists(file) ? System.IO.File.ReadAllText(file) : null;
+    }
+}
+
+/// <summary>Перелік файлів і підкаталогів (як autoindex у nginx): імена, розміри, дати зміни.</summary>
+public sealed class DirectoryListingHandler : IRequestHandler
+{
+    public string Name => "listing";
+
+    public RouteResult Handle(RequestContext ctx)
+    {
+        var dir = new DirectoryInfo(ctx.File!);
+        var basePath = ctx.Request.Path.EndsWith('/') ? ctx.Request.Path : ctx.Request.Path + "/";
+        string Href(string name) => string.Join("/", (basePath + name).Split('/').Select(Uri.EscapeDataString));
+        var rows = new StringBuilder();
+        if (basePath != "/") rows.Append("<tr><td><a href=\"../\">../</a></td><td></td><td></td></tr>");
+        foreach (var d in dir.EnumerateDirectories().Where(d => !d.Name.StartsWith('.')).OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase))
+            rows.Append($"<tr><td><a href=\"{Href(d.Name)}/\">{WebUtility.HtmlEncode(d.Name)}/</a></td><td>–</td><td>{d.LastWriteTime:dd.MM.yyyy HH:mm}</td></tr>");
+        foreach (var f in dir.EnumerateFiles().Where(f => !f.Name.StartsWith('.')).OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase))
+            rows.Append($"<tr><td><a href=\"{Href(f.Name)}\">{WebUtility.HtmlEncode(f.Name)}</a></td><td class=\"n\">{Size(f.Length)}</td><td>{f.LastWriteTime:dd.MM.yyyy HH:mm}</td></tr>");
+        var title = WebUtility.HtmlEncode("Вміст " + basePath);
+        var html = $$"""
+            <!DOCTYPE html><html lang="uk"><head><meta charset="utf-8"><title>{{title}}</title>
+            <style>body{font-family:sans-serif;margin:2em}table{border-collapse:collapse}td,th{padding:3px 14px;text-align:left}
+            td.n{text-align:right}tr:nth-child(even){background:#f3f5f8}</style></head>
+            <body><h1>{{title}}</h1><table><tr><th>Ім'я</th><th>Розмір</th><th>Змінено</th></tr>{{rows}}</table>
+            <hr><small>{{WebUtility.HtmlEncode(ctx.Services.Settings.ServerName)}}</small></body></html>
+            """;
+        return new(ResponseDirector.Default.Html(html, 200, ctx.Request), Name, ctx.Site!.Id);
+    }
+
+    private static string Size(long bytes) => bytes switch
+    {
+        < 1024 => $"{bytes} Б",
+        < 1024 * 1024 => $"{bytes / 1024.0:0.0} КБ",
+        _ => $"{bytes / 1024.0 / 1024.0:0.0} МБ",
+    };
 }
